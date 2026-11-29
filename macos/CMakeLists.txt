@@ -313,6 +313,18 @@ if(BUILD_TESTING)
     target_link_libraries(signal_stat_test PRIVATE m)
     add_test(NAME signal_stat_test COMMAND signal_stat_test)
 
+    # ISDB-T ワンセグのソフトウェア復調器 (ホスト専用。カーネルモジュールには含めない)。
+    add_executable(isdbt_oneseg_test
+        "${REPO_ROOT}/tests/isdbt_oneseg_test.c"
+        "${DRIVER_DIR}/common/demod/isdbt_oneseg.c")
+    target_compile_definitions(isdbt_oneseg_test PRIVATE _DEFAULT_SOURCE)
+    target_include_directories(isdbt_oneseg_test PRIVATE
+        "${DRIVER_DIR}/common/demod"
+        "${MACOS_SRC}/DriverHost_PX4"
+        "${HOST_SRC}/common")
+    target_link_libraries(isdbt_oneseg_test PRIVATE m)
+    add_test(NAME isdbt_oneseg_test COMMAND isdbt_oneseg_test)
+
     # USB deviceの取得だけをテスト側で置き換え、実際の受信callbackを使う。
     set(STREAM_TEST_MACOS_CXX_SRCS ${MACOS_CXX_SRCS})
     list(REMOVE_ITEM STREAM_TEST_MACOS_CXX_SRCS
