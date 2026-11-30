@@ -251,7 +251,9 @@ ReceiverBase *RtlsdrDevice::GetReceiver(int id) const
 void RtlsdrDevice::LogStreamStats(std::uint64_t now_ms, bool force) noexcept
 {
 	const std::uint32_t interval_ms = msg_log_get_stats_interval_ms();
-	if (!interval_ms || !px4_log_enabled(PX4_LOG_INFO, PX4_LOG_CAT_TS) ||
+	/* interval_ms == 0 は定期出力だけを止める。終了時 (force) の出力まで
+	 * 止めてしまうと統計が一切出なくなるため、force のときは通す。 */
+	if ((!force && !interval_ms) || !px4_log_enabled(PX4_LOG_INFO, PX4_LOG_CAT_TS) ||
 	    (!force && now_ms >= stats_report_ms_ &&
 			     now_ms - stats_report_ms_ < interval_ms))
 		return;
