@@ -18,13 +18,38 @@
  *   RTL-SDR の 2.4 MS/s から OFDM レートへのデシメーションは、段階 1 の
  *   残りの作業であり、この段階の feed() は 2.4 MS/s を受け付けない
  *   (create() で標本レートを検査し、OFDM レート以外は -EINVAL)。
- *   DC 除去と周波数オフセットの補正も、この段階では未実装である。
+ *   DC 除去は、この段階では未実装である。周波数オフセットの補正は
+ *   feed() の内部で行う (下の「周波数オフセットの補正」を参照)。
  *
  * ロックの状態:
  *   UNLOCKED -> TMCC_SYNC (TMCC の同期語が一致し、層 A の伝送パラメータ
  *   を読めた) -> LOCKED (TS が流れ始めた)。
- *   この段階の骨格では、Viterbi/RS のデータ経路が未実装のため、LOCKED
- *   には到達しない。TMCC_SYNC が到達できる上限である。
+ *   TMCC 復号のみの状態は TMCC_SYNC、最初の TS パケットを出力した時点
+ *   で LOCKED になる。ロックはあくまで受信機内部の状態で、実信号での
+ *   成立は記録 IQ による確認が必要。
+ *
+ * シンボルタイミングの追従:
+ *   標本レートの誤差 (実測 -16.7 ppm) で真のシンボル周期が 9216 より
+ *   短いため、固定の周期では FFT 窓が少しずつ遅れ、SP の補間で誤差が
+ *   増える。feed() はシンボル毎に SP の位相傾きからタイミング誤差を
+ *   推定し、シンボル周期と次のシンボルへの進みを 2 次のループで追従
+ *   する。推定が信用できない (SP の位相が違う試行中など) ときは、固定の
+ *   周期のまま進む。
+ *
+ * 周波数オフセットの補正:
+ *   搬送波の周波数オフセット (実測 +9402 Hz、チューナーの水晶誤差に
+ *   由来し、標本レートの誤差と同じ水晶のずれ) は、FFT のビンを
+ *   9.5 ビンほどずらし、TMCC の DBPSK を読めなくする。feed() は、
+ *   入力標本を NCO (数値制御発振器) で回転させて補正する。取得時は
+ *   CP 相関の位相から搬送波間隔の端数 (1 ビン未満) を求め、1 シンボル
+ *   の FFT に対する SP の差分相関で整数ビン分 (最大 32 ビン) と SP 位相
+ *   を決める。整数ビン分の候補は確からしさの順に数個残し、TMCC が
+ *   読めなければ次の候補へ進む。取得後はシンボル毎に CP 相関の位相
+ *   から残留オフセットを測り、1 次のループで追従する (ドリフトは
+ *   実測 +13 Hz/s と遅い)。タイミングの追従とは独立で、CP 相関の
+ *   位相はタイミング誤差に依らず、SP の位相傾きは共通の位相回転を
+ *   差で消す。DC 除去は未実装のため、DC 成分は CP 相関の平均引きで
+ *   除いてから位相を測る。
  *
  * 戻り値は負の errno (リポジトリの共通の約束)。-ENOSYS は「未実装」
  * (成功のふりをしないための明示の値) である。
@@ -37,6 +62,33 @@
  *     (STD-B31 Table 3-16 の注記と同じ生成方法と仮定)。
  *   - TMCC の DBPSK の位相基準は、全キャリアで +1 とする。
  *   - TMCC の同期語は 0x35EE / 0xCA11 (STD-B31 3.15 の記述から確認)。
+ *
+ * 標準の記述から確認したこと (STD-B31 v1.6-E2 の公開英文):
+ *   - 同期変調のモード 3 は 1 セグメントあたりデータ 384、SP 36、TMCC 4、
+ *     AC1 8、AC2 0 (Table 3-1)。1 フレームは 204 シンボルで、層 A の
+ *     1 フレームは 64 個の RS パケット (13,056 バイト) になる。
+ *   - セグメント 0 の AC1 は {7, 89, 206, 209, 226, 244, 377, 407}
+ *     (Table 3-14(c))。TMCC {101, 131, 286, 349} と一致する位置関係
+ *     から、表の列の読み方を確認した。
+ *   - QPSK は b1 側に 120 ビットの遅延を入れるビットインタリーブ
+ *     (3.9.3.2)。受信側は b0 側を 120 ビット遅らせる。
+ *   - エネルギー拡散は PRBS g(x) = x^15 + x^14 + 1、初期値
+ *     100101010000000 を OFDM フレーム毎に初期化し、同期バイトは
+ *     XOR せずにシフトだけ通す (3.5)。送信は RS -> 拡散 -> バイト
+ *     インタリーブのため、受信はバイトデインタリーブ -> 拡散解除
+ *     -> RS 訂正の順になる。
+ *   - バイトインタリーブは (12,17) の Forney 型で、同期バイトは遅延
+ *     なしの経路 0 を通る (3.7)。送受信の合計遅延は 11 TSP。
+ *   - 周波数インタリーブのうち、セグメント内キャリア回転はセグメント 0
+ *     で 0 (恒等写像)、キャリアランダマイジングは Table 3-13(c) の
+ *     384 項目の表 (3.11.2)。
+ *   - 時間インタリーブは、送信側がデータキャリア i の QPSK シンボルを
+ *     I*((5*i) mod 96) シンボル遅らせる (3.11.1)。受信側はその補数
+ *     I*(95 - ((5*i) mod 96)) で戻し、送受信の合計は 95*I シンボルで
+ *     全キャリアで同じになる。i は周波数デインタリーブ後のデータ番号
+ *     (0..383) で、遅延の単位は OFDM シンボルである。I は TMCC の層 A
+ *     から読む。パケット列が 95*I シンボル遅れるため、フレーム境界の
+ *     確定も同じだけ遅らせる。
  */
 
 #ifndef __ISDBT_ONESEG_H__
@@ -87,6 +139,32 @@ extern "C" {
 /* セグメント 0 の TMCC キャリア (セグメント内位置、STD-B31 Table 3-15(c) 同期変調)。 */
 extern const u16 isdbt_oneseg_tmcc_carriers[4];
 
+/* セグメント 0 の AC1 キャリア (セグメント内位置、STD-B31 Table 3-14(c))。 */
+extern const u16 isdbt_oneseg_ac1_carriers[8];
+
+/* セグメント内キャリアランダマイジング (STD-B31 Table 3-13(c)、モード 3)。
+ * 回転後のデータ i は、データスロット isdbt_oneseg_freq_rand[i] へ置かれる。
+ * 受信側は data[i] = slot[table[i]] で取り出す。セグメント 0 の回転は 0。 */
+extern const u16 isdbt_oneseg_freq_rand[384];
+
+/* 1 OFDM フレーム (204 シンボル) の層 A の量。 */
+#define ISDBT_ONESEG_SYMBOLS_PER_FRAME 204
+#define ISDBT_ONESEG_DATA_CARRIERS 384 /* 432 - SP 36 - TMCC 4 - AC1 8 */
+#define ISDBT_ONESEG_CODED_BITS_PER_SYMBOL (ISDBT_ONESEG_DATA_CARRIERS * 2)
+#define ISDBT_ONESEG_CODED_BITS_PER_FRAME \
+	(ISDBT_ONESEG_CODED_BITS_PER_SYMBOL * ISDBT_ONESEG_SYMBOLS_PER_FRAME)
+#define ISDBT_ONESEG_FRAME_BYTES 13056 /* 64 TSP x 204 バイト */
+#define ISDBT_ONESEG_TS_PER_FRAME 64
+/* フレーム同期の自動取得。cfg->frame_off にこの値を入れると、復調器は
+ * 最初のフレームの Viterbi 出力から 0x47 のグリッドと RS 検査で
+ * frame_off を求める。手動の指定値は試験用の上書きとして残す。 */
+#define ISDBT_ONESEG_FRAME_OFF_AUTO ((u32)0xffffffff)
+/* Viterbi のフレーム間テール (前フレーム末尾の符号化ビット数)。畳み込み
+ * 符号器はフレームを跨いで連続するため、復号の前進計算を収束させる。 */
+#define ISDBT_ONESEG_VIT_TAIL_BITS 192
+/* TS パケットのキュー (drain_ts が取り出すまでの保持数)。 */
+#define ISDBT_ONESEG_TS_QUEUE_PACKETS 256
+
 struct isdbt_oneseg_cplx {
 	float re;
 	float im;
@@ -134,18 +212,47 @@ struct isdbt_oneseg_tmcc {
 	bool parity_checked;
 };
 
-/* 段階 1 の完了条件 (同期喪失 / TEI / CC = 0) を数えるための計数。 */
+/* 段階 1 の完了条件 (同期喪失 / TEI / CC = 0) を数えるための計数。
+ * sync_loss は RS で訂正できず捨てたブロックと、同期が見つからず
+ * 捨てた区間を数える。tei は、復調器は誤りパケットを出さずに捨てる
+ * ため 0 のままになる。 */
 struct isdbt_oneseg_stats {
 	u32 symbols; /* FFT して処理した OFDM シンボル数 */
 	u32 tmcc_frames; /* 同期語が一致して読めた TMCC フレーム数 */
-	u32 ts_packets; /* 出した TS パケット数 (データ経路が未実装のため 0) */
+	u32 ts_packets; /* 出した TS パケット数 */
 	u32 sync_loss;
 	u32 tei;
 	u32 cc_errors;
+	/* タイミング追従の診断 (計数ではなく、最後の状態)。 */
+	float timing_err; /* 最後に推定したタイミング誤差 (標本数)。推定できていないときは 0。 */
+	float sym_period; /* 推定したシンボル周期 (標本数)。追従していなければ 9216。 */
+	/* 周波数オフセットの診断 (最後の状態)。 */
+	float cfo_hz; /* 推定した周波数オフセット (Hz)。まだ取得していなければ 0。 */
 };
 
 struct isdbt_oneseg_config {
 	float sample_rate; /* Hz。ISDBT_ONESEG_OFDM_RATE_HZ だけを受け付ける。 */
+	/* 入力列の先頭のフレーム内位置 (情報バイト数、0..13055)。
+	 * ISDBT_ONESEG_FRAME_OFF_AUTO は自動取得で、既定は自動。
+	 * 手動の指定値は、試験用の上書きとして残す。
+	 *
+	 * 473 の由来 (ch27 の記録 IQ、2026-11-30 に測定):
+	 * 入力列の先頭バイトはフレーム内位置 473 にあり、バイト
+	 * デインタリーブの分岐は (473-1) mod 12 = 4、PRBS の位相は
+	 * r = (pos - 2244 + 473) mod 13056 で決まる。473 は 65 + 204*2
+	 * と分解でき、65 は 0x47 グリッドの位相 (最初の同期ブロックが
+	 * デインタリーブ出力の 2383 バイト目にあり、慣らし 2244 バイト
+	 * との差 139 から決まる) から、2 は RS 検査 (ランダムな内容は
+	 * 16/16 のシンドロームが 0 にならない) から決まる。符号化
+	 * ビットに直すと 473*12 = 5676 ビットで、パンクチャ周期 3 の
+	 * 倍数のため、Viterbi の復号は揃ったまま情報バイトだけが
+	 * ずれる。2 本の記録 (ch27_5s_2 と ch27_5s_3) と SP 位相の
+	 * 試行回数が違う場合でも同じ 473 になり、破棄を 1 シンボル
+	 * 減らすと 473-64 (64 = 96*2/3) になるため、破棄が入力列を
+	 * 位置づける仕組みで、残りの 5676 ビットは TMCC 境界の確定と
+	 * 破棄の計算と実際のフレーム先頭との間の測定済みの固定の
+	 * ずれである。自動取得は、このずれをデータから測る。 */
+	u32 frame_off;
 };
 
 struct isdbt_oneseg;
@@ -161,7 +268,7 @@ int isdbt_oneseg_lock_state(struct isdbt_oneseg *d, enum isdbt_oneseg_lock *stat
 /* 最後に読めた TMCC。まだ読めていなければ -EAGAIN。 */
 int isdbt_oneseg_tmcc(struct isdbt_oneseg *d, struct isdbt_oneseg_tmcc *tmcc);
 /* 188 バイトの TS を最大 max_packets 個出す。戻り値は出したパケット数。
- * データ経路が未実装のため、この段階では常に -ENOSYS を返す。 */
+ * パケットが無ければ 0 を返す。 */
 int isdbt_oneseg_drain_ts(struct isdbt_oneseg *d, u8 *out, u32 max_packets);
 int isdbt_oneseg_stats(struct isdbt_oneseg *d, struct isdbt_oneseg_stats *stats);
 
@@ -186,6 +293,11 @@ int isdbt_oneseg_cp_timing(const struct isdbt_oneseg_cplx *x, u32 len, u32 *offs
 /* セグメント内キャリアが、そのシンボルの散在パイロット (SP) か。 */
 bool isdbt_oneseg_is_sp(u32 seg_carrier, u32 symbol_index);
 
+/* セグメント内キャリアが、そのシンボルのデータキャリアか。
+ * SP でも TMCC でも AC1 でもないキャリアがデータで、1 シンボルに
+ * 384 個ある。 */
+bool isdbt_oneseg_is_data_carrier(u32 seg_carrier, u32 symbol_index);
+
 /* SP の PRBS (g(x) = x^11 + x^9 + 1) を 1 段進め、出力ビットを返す。
  * state は 11 ビットの状態 (初期値は全ビット 1 = 0x7ff)。 */
 u8 isdbt_oneseg_prbs_step(u16 *state);
@@ -195,15 +307,59 @@ u8 isdbt_oneseg_prbs_step(u16 *state);
 int isdbt_oneseg_equalize(const struct isdbt_oneseg_cplx *fft_out, u32 symbol_index,
 			  struct isdbt_oneseg_cplx *seg_out);
 
+/* SP の位相傾きから FFT 窓のタイミング誤差を推定する。
+ * fft_out は 8192 ビンの FFT 出力、symbol_index は SP 位相の基準に
+ * するシンボル番号 (isdbt_oneseg_equalize と同じ実効番号)。
+ * 戻り値が 0 のとき、*timing_err へ誤差 τ = 真のシンボル境界 - FFT 窓の
+ * 開始 (標本数) を書く。τ < 0 は窓が境界より遅い (窓の先頭が境界の後ろ
+ * にある) ことを示す。隣接 SP 間の位相差は -2π*12*τ/8192 であるため、
+ * τ = -arg(S)*8192/(2π*12) で求める (S は隣接 SP の複素積の和)。
+ * 隣接 SP 間の位相差は 682.67 標本で折り返すため、|τ| が 341 標本を
+ * 超えると符号が反転する。取得直後の誤差はその範囲内であることを
+ * 前提とする。SP の位相が合わず推定が信用できないときは -EAGAIN。 */
+int isdbt_oneseg_timing_error(const struct isdbt_oneseg_cplx *fft_out, u32 symbol_index,
+			      float *timing_err);
+
+/* CP 相関の位相から周波数オフセットを推定する。x の offset の位置の
+ * CP (1024 標本) と、その 8192 標本後の複製との位相差は、オフセットが
+ * f Hz のとき 2π*f*8192/標本レートになる。DC 成分は、offset から
+ * 9216 標本の平均を引いて除く。戻り値が 0 のとき、*freq_hz へ
+ * オフセット (Hz、搬送波間隔の半分 = ±496 Hz の範囲で折り返す) を、
+ * *coherence へ相関の揃い具合 (0..1、1 が完全) を書く。相関が弱い
+ * (coherence が 0.5 未満の) ときは -EAGAIN。len < offset + 9216 の
+ * ときは -EINVAL。タイミング誤差には依らない (位相差は 8192 標本の
+ * 間隔だけで決まる)。 */
+int isdbt_oneseg_cp_freq(const struct isdbt_oneseg_cplx *x, u32 len, u32 offset,
+			 float *freq_hz, float *coherence);
+
 /* 204 ビットの TMCC (B0..B203) を読む。同期語が合わなければ -EAGAIN。 */
 int isdbt_oneseg_tmcc_parse(const u8 *bits, struct isdbt_oneseg_tmcc *tmcc);
 
+/* 時間デインタリーブの受信側の遅れ (シンボル数)。データ番号 carrier
+ * (0..383) と時間インタリーブ長 I から、STD-B31 3.11.1 の
+ * I*(95 - ((5*carrier) mod 96)) を返す。I が 0 以下、または carrier が
+ * 384 以上のときは 0 を返す。 */
+u32 isdbt_oneseg_time_deint_delay(u32 carrier, int interleave);
+
 /*
- * データ経路の残り (この段階では未実装で、-ENOSYS を返す)。
- * Viterbi は拘束長 7、母符号化率 1/2 (層 A は 2/3 へパンクチャ)。
- * RS は (204,188) で、204 バイトから 188 バイトの TS を取り出す。
+ * データ経路の純粋関数。どちらも自前実装で、外部の FEC ライブラリや
+ * gr-isdbt のコードは使わない。
+ *
+ * Viterbi は拘束長 7、生成多項式 171/133 (8 進)、母符号化率 1/2。
+ * bits は硬判定の符号化ビット (0/1) を MSB から詰めたもので、nbits 個、
+ * パンクチャ後の列 (レート 2/3 は X1,Y1,Y2 を残し X2 を落としたもの)
+ * として受け取る。out へは情報ビットを MSB から詰めて書き、*out_len は
+ * 書いたバイト数。復号は、符号器の初期状態を 0 とする一括処理である。フレームを跨ぐ
+ * 連続復号は復調器の内部で行い、この関数は呼ばない。
+ * nbits が 12 の倍数でなければ -EINVAL (パンクチャ周期 4 と、出力の
+ * バイト境界の両方を満たすため)、out が小さければ -ENOSPC。
  */
 int isdbt_oneseg_viterbi_decode(const u8 *bits, u32 nbits, u8 *out, u32 *out_len);
+
+/* RS(204,188) の訂正。GF(256) は原始多項式 0x11d、生成多項式の最初の
+ * 連続根は 0、パリティは 16 バイト (DVB-T/ISDB-T と同じ)。訂正できた
+ * (誤りが無い場合を含む) ときは 0 を返し、packet188 へ 188 バイトの
+ * TS を書く。訂正できない誤りがあったときは -EBADMSG を返す。 */
 int isdbt_oneseg_rs_correct(const u8 *packet204, u8 *packet188);
 
 #ifdef __cplusplus
