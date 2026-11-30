@@ -52,6 +52,18 @@
  * (815 シンボル目) まで余裕を持たせて 4 フレーム分としている。 */
 #define ONESEG_SYNC_RETRY_SYMBOLS 816
 
+/* ロック後に TMCC が読めないままこのシンボル数を超えたら、フライホイール
+ * でも乗り越えきれないとみなし、frame_off を残して取り直す。
+ * 4080 = 204 x 20 (20 フレーム、約 4.6 秒)。実測の途切れは数フレーム程度
+ * で、20 フレームあればそのほとんどを乗り越えられる。TMCC の設定
+ * (層 A の I) は放送中は変わらないため、途切れの間もデータ経路は
+ * 前回の設定のまま進める。 */
+#define ONESEG_TMCC_FLYWHEEL_SYMBOLS 4080
+/* フライホイールの取り直しがこの回数連続で TMCC を読めなければ、信号が
+ * 本当に無いか復調が外れたとみなし、全取り直しでロックを外す。3 回目は
+ * 4080 x 3 = 12240 シンボル (約 13.9 秒) の途切れになる。 */
+#define ONESEG_TMCC_REACQ_FAILS_MAX 2
+
 /* SP の推定値が 0 に近いとき、等化の分母が 0 になるのを避ける下限。 */
 #define ONESEG_CH_MIN_MAG2 1e-12f
 
@@ -100,7 +112,16 @@
 #define ONESEG_CFO_FINE_MAX_STEP 400.0f
 /* 補正周波数の許容範囲。チューナーの水晶誤差では届かない値で、暴走を止める。 */
 #define ONESEG_CFO_MAX_FREQ 50000.0f
-/* 追従の更新に使う CP 相関の揃い具合の下限。 */
+/* 追従の更新に使う CP 相関の揃い具合の下限と、相関の絶対的な大きさの
+ * 下限 (CP 1024 標本の Σ|a|^2、a は平均を引いた標本)。coherence は
+ * 正規化した比のため、無信号でも 0.5 を超えることがある。無信号のとき
+ * 直流除去フィルタの過渡 (直流の残りが減衰するもの) が CP 相関に通り、
+ * 揃い具合は 0.5-0.78 で位相は -π 付近 (周波数 -496 Hz 相当) になる。
+ * 実測では、その過渡の sum_a2 は 2e-3 以下で、実信号では 100 以上、
+ * 弱い信号でも 10 程度になるため、1.0 とする。これ未満の測定は -EAGAIN
+ * で返し、補正周波数を動かさない。動かすと、CP 位相が搬送波間隔の
+ * 整数倍には盲目のため、1 ビンずれたまま戻れなくなり TMCC が読めなくなる。 */
+#define ONESEG_CFO_CP_MIN_POWER 1.0f
 #define ONESEG_CFO_CP_MIN_COHERENCE 0.5f
 /* NCO の (cos, sin) の正規化の間隔 (標本数)。倍精度の漸化式の誤差は
  * 小さいが、長時間の累積を避けるため定期的に直す。 */
@@ -346,6 +367,10 @@ int isdbt_oneseg_cp_freq(const struct isdbt_oneseg_cplx *x, u32 len, u32 offset,
 	oneseg_cp_corr_cplx(x, offset, (float)mre, (float)mim, &re, &im, &sum_a2);
 	mag = sqrtf(re * re + im * im);
 	if (sum_a2 <= 0.0f)
+		return -EAGAIN;
+	/* 絶対的な大きさも見る。coherence は正規化した比のため、無信号の
+	 * 過渡でも 0.5 を超えることがある (ONESEG_CFO_CP_MIN_POWER の注記)。 */
+	if (sum_a2 < ONESEG_CFO_CP_MIN_POWER)
 		return -EAGAIN;
 	coh = mag / sum_a2;
 	if (coh < ONESEG_CFO_CP_MIN_COHERENCE)
@@ -1031,6 +1056,8 @@ struct isdbt_oneseg {
 	u32 symbol_start;
 	u32 symbol_index;
 	u32 symbols_since_tmcc; /* 最後に TMCC を読めてからのシンボル数 */
+	bool flywheel_hold; /* TMCC が 816 シンボル読めず、取り直さずに乗り越えている最中。 */
+	u32 tmcc_reacq_fails; /* フライホイールの取り直しが連続で TMCC を読めなかった回数。 */
 	u32 sp_phase_offset; /* SP 位相のずれの候補 (0..3)。TMCC が読めないまま
 				* 3 フレーム分を超えたら次の候補へ進む。 */
 	/* シンボルタイミングの追従。sym_period は推定したシンボル周期
@@ -1256,6 +1283,49 @@ static void oneseg_cfo_acquire(struct isdbt_oneseg *d)
 	float frac = 0.0f, coh = 0.0f, freq;
 	u32 i, n;
 
+	/* 取得のたびに TMCC 読取数の基準を取り直す。候補が見つかった
+	 * ときだけでなく、測れないとき (無信号で CP 相関が -EAGAIN) や
+	 * 候補が無いときも基準を進める。進めないと、基準が古いまま残り、
+	 * TMCC 読取数との比較 (フライホイールの入口) がいつまでも真に
+	 * なって、取得し直しの試行へ戻れなくなる。基準を進めれば、取得の
+	 * 後に TMCC が読めれば候補は合っていたことになり、読めなければ
+	 * 取得し直しの試行へ進む。 */
+	d->cfo_acq_tmcc_frames = d->stats.tmcc_frames;
+
+	/* 取得の窓の位置を、CP 相関が最大の位置へ寄せる。CP 取得は、
+	 * しきい値を超えた最初の位置をシンボル境界とするため、真の境界
+	 * より数百標本ほど手前になることがある。データ経路はタイミングの
+	 * 追従で収束するため問題にならないが、取得は 1 シンボルだけを見て
+	 * SP 位相を決めるため、窓が 2 シンボルにまたがると誤った位相
+	 * (揃い具合 1.0 の偽の候補) を返す。実測では、取り直しの後の取得で
+	 * 窓が 399 標本手前になり、CP 相関が 1/3 に落ち、SP 位相がずれて
+	 * いた。境界の前後 1024 標本の範囲で最大の位置へ寄せてから測る。 */
+	{
+		double mre = 0.0, mim = 0.0;
+		float best_mag = -1.0f;
+		u32 best_o = d->symbol_start, o, i;
+
+		for (i = 0; i < ISDBT_ONESEG_SYMBOL_LEN; i++) {
+			mre += (double)d->sample_buf[d->symbol_start + i].re;
+			mim += (double)d->sample_buf[d->symbol_start + i].im;
+		}
+		mre /= (double)ISDBT_ONESEG_SYMBOL_LEN;
+		mim /= (double)ISDBT_ONESEG_SYMBOL_LEN;
+		for (o = d->symbol_start;
+		     o + ISDBT_ONESEG_SYMBOL_LEN <= d->buf_len &&
+			     o <= d->symbol_start + ISDBT_ONESEG_CP_LEN;
+		     o++) {
+			float mg = oneseg_cp_corr(d->sample_buf, o,
+						  (float)mre, (float)mim);
+
+			if (mg > best_mag) {
+				best_mag = mg;
+				best_o = o;
+			}
+		}
+		d->symbol_start = best_o;
+	}
+
 	/* CP 相関の位相から端数を求める。測れなければ (相関が弱いときは
 	 * -EAGAIN)、整数ビン分の探索はしない。端数が分からないまま FFT すると
 	 * 最大で半ビン分のずれが残り、SP の差分相関が正しい候補と紛らわしい
@@ -1264,6 +1334,11 @@ static void oneseg_cfo_acquire(struct isdbt_oneseg *d)
 	if (isdbt_oneseg_cp_freq(d->sample_buf, d->buf_len, d->symbol_start, &frac, &coh) != 0) {
 		d->cfo_frac = 0.0f;
 		oneseg_cfo_set_rate(d, 0.0f);
+		/* 端数も測れていないため、前の取得の候補の一覧は当てに
+		 * ならない。残すと、取り直しの試行が古い候補を順に試す
+		 * ことになるため、ここで捨てる。 */
+		d->cfo_n_cand = 0;
+		d->cfo_cand_idx = 0;
 		d->cfo_raw_buf = false;
 		return;
 	}
@@ -1294,9 +1369,6 @@ static void oneseg_cfo_acquire(struct isdbt_oneseg *d)
 		freq = frac + (float)d->cfo_cand[0].spacing *
 			       ((float)ISDBT_ONESEG_OFDM_RATE_HZ / (float)ISDBT_ONESEG_FFT_SIZE);
 		d->sp_phase_offset = d->cfo_cand[0].phase;
-		/* 採用したときの TMCC 読取数を覚える。再試行で増えていれば
-		 * 候補は合っていたことになる。 */
-		d->cfo_acq_tmcc_frames = d->stats.tmcc_frames;
 	} else {
 		freq = frac;
 	}
@@ -1348,14 +1420,21 @@ static void oneseg_reset_data(struct isdbt_oneseg *d)
  * 試行も取り直す。偽のときは、取得済みの frame_off を残す。frame_off は
  * パイプライン遅延の定数で、チャンネル切り替えの前後で変わらないことが
  * 実信号での確認で分かっているため、切り替えの取り直しでは残す。
- * 内部の取り直し (TMCC を見失った場合など) は、従来どおり取り直しも
- * 行う。手動の指定値は試験用の上書きとして残す。 */
+ * 内部の取り直し (TMCC を見失った場合) も、ロック後で frame_off が
+ * 取得済みのときは、フライホイールのソフトな取り直しとしてこれを使い、
+ * frame_off の取り直しは連続して読めない場合に限る。手動の指定値は
+ * 試験用の上書きとして残す。 */
 static void oneseg_reset_sync_impl(struct isdbt_oneseg *d, bool rearm_frame)
 {
 	d->timed = false;
 	d->symbol_start = 0;
 	d->symbol_index = 0;
 	d->symbols_since_tmcc = 0;
+	/* 乗り越えの途中経過も取り直す。連続失敗の数えは、全取り直しの
+	 * ときだけ 0 に戻す (ソフトな取り直しでは引き継ぐ)。 */
+	d->flywheel_hold = false;
+	if (rearm_frame)
+		d->tmcc_reacq_fails = 0;
 	/* タイミングの追従も取り直す。取り直しの前後で周期の推定を引き継ぐと、
 	 * 違う SP 位相の試行での推定が次の試行を汚染する。 */
 	d->sym_period = (float)ISDBT_ONESEG_SYMBOL_LEN;
@@ -1393,6 +1472,23 @@ void isdbt_oneseg_reset_sync_keep_frame(struct isdbt_oneseg *d)
 	if (!d)
 		return;
 	oneseg_reset_sync_impl(d, false);
+	/* チャンネル切り替えは、新しいチャンネルでの取り直しである。
+	 * フレームのパイプライン遅延 (frame_off) は残すが、取得の基準
+	 * (cfo_acq_tmcc_frames) は今の TMCC 読取数へ進める。進めないと、
+	 * 前のチャンネルで読んだ TMCC の数が基準より多いまま残り、
+	 * フライホイールの入口 (TMCC を読んだ後の途切れ) が真になって、
+	 * 新しいチャンネルで TMCC を読む前の試行 (SP 位相の切り替え) へ
+	 * 進めなくなる。連続失敗の数えも、切り替えで 0 に戻す。
+	 * フライホイール内部のソフトな取り直しは、基準を残す必要がある
+	 * ため、こちらではなく oneseg_reset_sync_impl を直接呼ぶ。 */
+	d->cfo_acq_tmcc_frames = d->stats.tmcc_frames;
+	d->tmcc_reacq_fails = 0;
+	/* 候補の一覧も捨てる。候補は前のチャンネルの信号で測ったもので、
+	 * 新しいチャンネルでは当てにならない。残すと、取り直しの試行が
+	 * 古い候補を順に試す (1 候補あたり 816 シンボル) ことになり、
+	 * 新しいチャンネルでの取得が遅れる。 */
+	d->cfo_n_cand = 0;
+	d->cfo_cand_idx = 0;
 }
 
 int isdbt_oneseg_create(struct isdbt_oneseg **out, const struct isdbt_oneseg_config *cfg)
@@ -1538,6 +1634,12 @@ static bool oneseg_tmcc_collect(struct isdbt_oneseg *d, const struct isdbt_onese
 				d->lock = ISDBT_ONESEG_TMCC_SYNC;
 			d->stats.tmcc_frames++;
 			d->symbols_since_tmcc = 0;
+			/* 乗り越えて再読できた回数を数え、連続失敗を 0 に戻す。 */
+			if (d->flywheel_hold) {
+				d->stats.flywheel_holds++;
+				d->flywheel_hold = false;
+			}
+			d->tmcc_reacq_fails = 0;
 			return true;
 		}
 	}
@@ -2237,12 +2339,54 @@ int isdbt_oneseg_feed(struct isdbt_oneseg *d, const u8 *iq, u32 npairs)
 			advance = (int)remain;
 		d->symbol_start += (u32)advance;
 		/* TMCC が 4 フレーム分読めなければ、ここで同期を取り直す。
+		 * ただし、ロック後に TMCC が読めたことがある途切れは、
+		 * フライホイールで乗り越える。TMCC の設定 (層 A の I) は
+		 * 放送中は変わらないため、短い途切れではデータ経路は前回の
+		 * 設定のまま進め、取り直しの費用 (TMCC の再読とフレーム同期
+		 * の試行で数フレーム分の TS を捨てる) を払わずに済む。
 		 * ループの中で判定するため、1 回の試行はちょうど 816 シンボルで
 		 * 区切られ、試行ごとの開始シンボルが 4 の倍数だけ進む。
 		 * 誤ったタイミングで処理を続けないための措置。原因が SP 位相の
 		 * ずれ (フレーム境界との食い違い) の可能性があるため、次の位相の
 		 * 候補を試す。4 候補を一巡しても読めなければ、0 へ戻って繰り返す。 */
 		if (d->symbols_since_tmcc >= ONESEG_SYNC_RETRY_SYMBOLS) {
+			/* ロック後の途切れで、まだフライホイールの範囲内
+			 * (20 フレーム) なら、取り直さずにシンボル処理を続ける。 */
+			if (d->stats.tmcc_frames > d->cfo_acq_tmcc_frames &&
+			    d->symbols_since_tmcc < ONESEG_TMCC_FLYWHEEL_SYMBOLS) {
+				if (d->symbols_since_tmcc == ONESEG_SYNC_RETRY_SYMBOLS)
+					d->flywheel_hold = true;
+				continue;
+			}
+			/* ロック後の途切れで、フライホイールの範囲を超えたが、
+			 * 連続失敗がまだ少ないときは、ソフトに取り直す。 */
+			if (d->stats.tmcc_frames > d->cfo_acq_tmcc_frames &&
+			    d->tmcc_reacq_fails < ONESEG_TMCC_REACQ_FAILS_MAX) {
+				/* frame_off を残し、SP 位相と CFO を引き継いで
+				 * 取り直す。SP の位置は (symbol_index + offset)
+				 * % 4 だけで決まるため、次シンボルの実効位相を
+				 * offset へ移せば、symbol_index を 0 に戻しても
+				 * 位相は保たれる。CFO を引き継ぐため、入った標本は
+				 * そのまま使える (buf_len は捨てない)。タイミングの
+				 * 追従と TMCC の収集は取り直すため、再読には
+				 * 2 フレームほどかかる。 */
+				u32 eff_phase = (d->symbol_index + d->sp_phase_offset) % 4;
+
+				/* 公開の isdbt_oneseg_reset_sync_keep_frame
+				 * ではなく、内部の impl を直接呼ぶ。公開の方は
+				 * チャンネル切り替え用で、取得の基準を今の TMCC
+				 * 読取数へ進める。ソフトな取り直しで基準を進め
+				 * ると、フライホイールの入口が偽になって、次の
+				 * 取り直しが全取り直しになってしまうため、ここでは
+				 * 基準と連続失敗の数えを残す。 */
+				oneseg_reset_sync_impl(d, false);
+				d->sp_phase_offset = eff_phase;
+				/* ソフトな取り直しの回数。cfo_switches (全取り直し)
+				 * には含まない。sync_loss にも含まない。 */
+				d->stats.flywheel_soft_reacq++;
+				d->tmcc_reacq_fails++;
+				break;
+			}
 			/* 次の候補を試すのは、採用してから TMCC が一度も
 			 * 読めていないときだけ。候補が合っていれば TMCC は
 			 * 読めるため、読めた後に途切れたのは信号の側が変わった
@@ -2269,7 +2413,10 @@ int isdbt_oneseg_feed(struct isdbt_oneseg *d, const u8 *iq, u32 npairs)
 			} else {
 				/* 候補を使い切ったため、補正を取り直す。NCO を
 				 * 止めてバッファを捨て、SP 位相の次の候補へ進む。
-				 * 次の取得では CP 相関から取り直す。 */
+				 * 次の取得では CP 相関から取り直す。
+				 * ロック後の途切れでは、ここに来るのはフライホイール
+				 * の取り直しが 3 回連続で TMCC を読めなかったとき
+				 * だけで、信号が本当に無いとみなして全取り直しする。 */
 				d->cfo_n_cand = 0;
 				d->cfo_cand_idx = 0;
 				oneseg_cfo_set_rate(d, 0.0f);
@@ -2279,7 +2426,9 @@ int isdbt_oneseg_feed(struct isdbt_oneseg *d, const u8 *iq, u32 npairs)
 				d->buf_len = 0;
 				d->sp_phase_offset = (d->sp_phase_offset + 1) % 4;
 			}
-			/* TMCC が読めず取り直した回数。sync_loss には含まない。 */
+			/* TMCC が読めず全取り直しした回数。sync_loss には含まない。
+			 * ソフトな取り直し (frame_off を残すもの) は
+			 * flywheel_soft_reacq へ数え、ここには含まない。 */
 			d->stats.cfo_switches++;
 			oneseg_reset_sync(d);
 			break;

@@ -216,7 +216,11 @@ struct isdbt_oneseg_tmcc {
  * sync_loss は RS で訂正できず捨てたブロックと、同期が見つからず
  * 捨てた区間を数える。tei は、復調器は誤りパケットを出さずに捨てる
  * ため 0 のままになる。sync_loss の内訳は下の 5 計数の合計と一致
- * する。cfo_switches は取り直しの回数で、sync_loss には含まない。 */
+ * する。cfo_switches は全取り直し (frame_off の取り直しも行う
+ * oneseg_reset_sync) の回数で、sync_loss には含まない。flywheel_holds は
+ * TMCC が 816 シンボル読めずに取り直さず乗り越えて再読できた回数、
+ * flywheel_soft_reacq は frame_off を残して取り直した回数で、どちらも
+ * sync_loss には含まない。 */
 struct isdbt_oneseg_stats {
 	u32 symbols; /* FFT して処理した OFDM シンボル数 */
 	u32 tmcc_frames; /* 同期語が一致して読めた TMCC フレーム数 */
@@ -227,7 +231,9 @@ struct isdbt_oneseg_stats {
 	u32 sync_rs_bad; /* RS の誤訂正で同期バイトが壊れたもの */
 	u32 sync_queue_drop; /* TS キューがあふれ、最古のパケットを捨てたもの */
 	u32 sync_frame_drop; /* Viterbi の内部誤りでフレームごと捨てたもの (パケット数で数える) */
-	u32 cfo_switches; /* TMCC が読めず取り直した回数 */
+	u32 cfo_switches; /* TMCC が読めず全取り直しした回数 */
+	u32 flywheel_holds; /* TMCC が 816 シンボル読めず、取り直さずに乗り越えて再読できた回数 */
+	u32 flywheel_soft_reacq; /* TMCC が読めず、frame_off を残して取り直した回数 */
 	u32 tei;
 	u32 cc_errors;
 	/* タイミング追従の診断 (計数ではなく、最後の状態)。 */
@@ -284,8 +290,13 @@ int isdbt_oneseg_stats(struct isdbt_oneseg *d, struct isdbt_oneseg_stats *stats)
  * (タイミング、直流除去、TMCC、ロック、データ経路) を取り直すが、
  * 取得済みの frame_off は残す。frame_off はパイプライン遅延の定数で、
  * 切り替えの前後で変わらないことが実信号での確認で分かっているため、
- * 切り替えのたびに取り直さない。内部の取り直し (TMCC を見失った場合
- * など) は従来どおり frame_off の取り直しも行う。
+ * 切り替えのたびに取り直さない。切り替えは新しいチャンネルでの
+ * 取得のし直しであるため、取得の基準 (採用したときの TMCC 読取数)
+ * は今の読取数へ進め、フライホイールの連続失敗の数えも 0 に戻す。
+ * 進めないと、前のチャンネルの TMCC 読取数が基準より多いまま残り、
+ * 新しいチャンネルで読む前の試行へ進めなくなる。TMCC を見失った
+ * 場合のフライホイール内部のソフトな取り直しは、基準を残す必要が
+ * あるため、こちらではなく内部の処理を直接使う。
  */
 void isdbt_oneseg_reset_sync_keep_frame(struct isdbt_oneseg *d);
 
@@ -343,9 +354,11 @@ int isdbt_oneseg_timing_error(const struct isdbt_oneseg_cplx *fft_out, u32 symbo
  * 9216 標本の平均を引いて除く。戻り値が 0 のとき、*freq_hz へ
  * オフセット (Hz、搬送波間隔の半分 = ±496 Hz の範囲で折り返す) を、
  * *coherence へ相関の揃い具合 (0..1、1 が完全) を書く。相関が弱い
- * (coherence が 0.5 未満の) ときは -EAGAIN。len < offset + 9216 の
- * ときは -EINVAL。タイミング誤差には依らない (位相差は 8192 標本の
- * 間隔だけで決まる)。 */
+ * (coherence が 0.5 未満の) ときは -EAGAIN。信号が無く、相関の絶対的な
+ * 大きさが ONESEG_CFO_CP_MIN_POWER 未満のときも -EAGAIN (coherence は
+ * 正規化した比のため、無信号の過渡でも 0.5 を超えることがある)。
+ * len < offset + 9216 のときは -EINVAL。タイミング誤差には依らない
+ * (位相差は 8192 標本の間隔だけで決まる)。 */
 int isdbt_oneseg_cp_freq(const struct isdbt_oneseg_cplx *x, u32 len, u32 offset,
 			 float *freq_hz, float *coherence);
 

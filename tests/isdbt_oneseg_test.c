@@ -19,6 +19,9 @@
  *     シンボル列から、TS パケットがバイト単位で一致して出ること)
  *   - 途中からの開始 (フレームの途中から入れても、完全なフレームから
  *     TS が出ること)
+ *   - TMCC のフライホイール (ロック後に TMCC が読めなくなっても、短い
+ *     途切れは取り直さずに乗り越え、長い途切れでは取り直して再ロック
+ *     すること)
  *   - 周波数オフセットの補正 (CP 相関の位相からの推定と、オフセット付きの
  *     合成シンボル列からの端から端の往復)
  *
@@ -413,6 +416,14 @@ static void test_cp_freq(void)
 
 	make_freq_symbol(freq, 0, tmcc_phase, false, NULL, NULL);
 	make_time_symbol(time_sym, freq);
+	/* IFFT 出力は小さいため、100 倍して大きさを合わせる (test_cp_timing
+	 * と同じ)。CP 相関の位相は大きさに依らないため、測定の検証には
+	 * 影響しない。実信号並みの大きさにしておくことで、CP 相関の
+	 * 絶対的な大きさの下限 (ONESEG_CFO_CP_MIN_POWER) にも掛かる。 */
+	for (i = 0; i < 9216; i++) {
+		time_sym[i].re *= 100.0f;
+		time_sym[i].im *= 100.0f;
+	}
 	for (t = 0; t < 3; t++) {
 		static struct isdbt_oneseg_cplx buf[9216];
 		float meas = 0.0f, coh = 0.0f;
@@ -1700,6 +1711,145 @@ static void test_frame_sync_keep_frame(void)
 	isdbt_oneseg_destroy(d);
 }
 
+/* 無信号 (0x80 = 直流の中点) を n_symbols 個のシンボル分入れる。
+ * 送信側は進めないため、再開したときに送信の続きが入る。 */
+static void feed_silence_symbols(struct isdbt_oneseg *d, u32 n_symbols)
+{
+	static u8 iq[9216 * 2];
+	u32 s;
+
+	memset(iq, 0x80, sizeof(iq));
+	for (s = 0; s < n_symbols; s++) {
+		u32 fed = 0;
+
+		while (fed < 9216) {
+			u32 chunk = (9216 - fed < 4096) ? 9216 - fed : 4096;
+
+			CHECK(isdbt_oneseg_feed(d, iq + fed * 2, chunk) == 0);
+			fed += chunk;
+		}
+	}
+}
+
+/* TMCC のフライホイール。ロック後に TMCC が 816 シンボル読めなくても、
+ * 20 フレーム (4080 シンボル) までは取り直さず、前回の TMCC の設定の
+ * ままデータ経路を進める。無信号を 10 フレーム分入れてから送信を再開し、
+ * 取り直しが起きないことと TS が再開することを確かめる。さらに、
+ * 3 回分のフライホイール窓を超える無信号では全取り直しが起き、送信の
+ * 再開で再ロックすることを確かめる。 */
+static void test_tmcc_flywheel(void)
+{
+	struct isdbt_oneseg_config cfg = { .sample_rate = ISDBT_ONESEG_OFDM_RATE_HZ,
+					    .frame_off = ISDBT_ONESEG_FRAME_OFF_AUTO };
+	struct isdbt_oneseg *d = NULL;
+	struct test_tx_data txd;
+	enum isdbt_oneseg_lock lock = ISDBT_ONESEG_UNLOCKED;
+	struct isdbt_oneseg_stats stats;
+	static u8 out[4096 * 188];
+	u32 total = 0, chunk;
+	u32 before;
+	int n;
+
+	CHECK(isdbt_oneseg_create(&d, &cfg) == 0);
+	/* 流れ A (シンボル 4 から): 自動取得でロックし、TS が出る。 */
+	test_tx_data_init(&txd, 4);
+	for (chunk = 0; chunk < 8; chunk++) {
+		feed_data_symbols(d, &txd, 204);
+		n = isdbt_oneseg_drain_ts(d, out + total * 188, 4096 - total);
+		CHECK(n >= 0);
+		total += (u32)n;
+	}
+	CHECK(isdbt_oneseg_lock_state(d, &lock) == 0);
+	CHECK(lock == ISDBT_ONESEG_LOCKED);
+	CHECK(total == 245);
+
+	/* 10 フレーム (2040 シンボル) の無信号。816 シンボルを超えるが、
+	 * フライホイールの 4080 シンボルには届かないため、取り直しは
+	 * 起きない。無信号の長さはフレーム (204 シンボル) の倍数で、SP 位相
+	 * (4 シンボル周期) も揃うため、再開した送信と復調器の枠は合う。 */
+	feed_silence_symbols(d, 2040);
+	CHECK(isdbt_oneseg_lock_state(d, &lock) == 0);
+	printf("tmcc flywheel: lock after gap=%d (expected %d)\n", (int)lock, (int)ISDBT_ONESEG_LOCKED);
+	CHECK(lock == ISDBT_ONESEG_LOCKED);
+	CHECK(isdbt_oneseg_stats(d, &stats) == 0);
+	printf("tmcc flywheel: after gap: symbols=%u tmcc_frames=%u ts_packets=%u sync_loss=%u cfo=%.1f cfo_sw=%u\n",
+	       stats.symbols, stats.tmcc_frames, stats.ts_packets, stats.sync_loss,
+	       stats.cfo_hz, stats.cfo_switches);
+	CHECK(stats.cfo_switches == 0);
+	CHECK(stats.flywheel_soft_reacq == 0);
+
+	/* 送信を再開し、8 フレーム分入れる。TS が再開すること。 */
+	before = stats.ts_packets;
+	for (chunk = 0; chunk < 8; chunk++) {
+		feed_data_symbols(d, &txd, 204);
+		n = isdbt_oneseg_drain_ts(d, out + total * 188, 4096 - total);
+		CHECK(n >= 0);
+		total += (u32)n;
+	}
+	CHECK(isdbt_oneseg_lock_state(d, &lock) == 0);
+	CHECK(lock == ISDBT_ONESEG_LOCKED);
+	CHECK(isdbt_oneseg_stats(d, &stats) == 0);
+	printf("tmcc flywheel: symbols=%u tmcc_frames=%u ts_packets=%u sync_loss=%u(rs=%u,miss=%u,bad=%u,q=%u,frm=%u) tei=%u cc_errors=%u cfo=%.1f cfo_sw=%u holds=%u soft=%u\n",
+	       stats.symbols, stats.tmcc_frames, stats.ts_packets, stats.sync_loss,
+	       stats.sync_rs_fail, stats.sync_ts_miss, stats.sync_rs_bad,
+	       stats.sync_queue_drop, stats.sync_frame_drop,
+	       stats.tei, stats.cc_errors, stats.cfo_hz, stats.cfo_switches,
+	       stats.flywheel_holds, stats.flywheel_soft_reacq);
+	CHECK(stats.flywheel_holds >= 1);
+	CHECK(stats.ts_packets > before);
+	CHECK(stats.tei == 0);
+	/* 途切れで失われた途中のパケットは、送信側の連番が続くため、
+	 * 再開した最初のパケットで CC が 1 回だけ飛ぶ。合成送信は PID が
+	 * 1 つだけのため、飛びは最大で 1 回である。フライホイールは CC の
+	 * 追跡を残すため、この飛びは正しく数える。全取り直しでは cc_n が
+	 * 0 に戻り、飛びは隠れる。 */
+	CHECK(stats.cc_errors <= 1);
+	CHECK(stats.sync_loss == stats.sync_rs_fail + stats.sync_ts_miss +
+	      stats.sync_rs_bad + stats.sync_queue_drop + stats.sync_frame_drop);
+
+	/* 65 フレーム (13260 シンボル) の無信号。フライホイールの窓
+	 * (4080 シンボル) を 3 回超えるため、2 回のソフトな取り直しの後に
+	 * 全取り直しが起きる。 */
+	feed_silence_symbols(d, 13260);
+	CHECK(isdbt_oneseg_stats(d, &stats) == 0);
+	printf("tmcc flywheel: after long gap: cfo_sw=%u holds=%u soft=%u sync_loss=%u\n",
+	       stats.cfo_switches, stats.flywheel_holds, stats.flywheel_soft_reacq, stats.sync_loss);
+	CHECK(stats.flywheel_soft_reacq == 2);
+	CHECK(stats.cfo_switches >= 1);
+
+	/* 送信を再開し、32 フレーム分入れる。取り直しから再ロックし、TS が
+	 * 再開すること。SP 位相の試行 (最大 4 回 x 816 シンボル = 16 フ
+	 * レーム) と TMCC の再読 (最大 2 フレーム) に加え、遅延線に残る
+	 * 無信号のゴミでフレーム同期の試行が数フレーム失敗し、データの
+	 * 満たしにも数フレームかかるため、最悪で 24 フレームほど要する。
+	 * 24 フレームでは足りないことがあるため、32 フレーム入れる。 */
+	before = stats.ts_packets;
+	for (chunk = 0; chunk < 32; chunk++) {
+		feed_data_symbols(d, &txd, 204);
+		n = isdbt_oneseg_drain_ts(d, out + total * 188, 4096 - total);
+		CHECK(n >= 0);
+		total += (u32)n;
+	}
+	CHECK(isdbt_oneseg_lock_state(d, &lock) == 0);
+	printf("tmcc flywheel: lock after long gap=%d (expected %d)\n", (int)lock, (int)ISDBT_ONESEG_LOCKED);
+	CHECK(lock == ISDBT_ONESEG_LOCKED);
+	CHECK(isdbt_oneseg_stats(d, &stats) == 0);
+	printf("tmcc flywheel: after long gap resume: symbols=%u tmcc_frames=%u ts_packets=%u sync_loss=%u(rs=%u,miss=%u,bad=%u,q=%u,frm=%u) tei=%u cc_errors=%u cfo=%.1f cfo_sw=%u holds=%u soft=%u\n",
+	       stats.symbols, stats.tmcc_frames, stats.ts_packets, stats.sync_loss,
+	       stats.sync_rs_fail, stats.sync_ts_miss, stats.sync_rs_bad,
+	       stats.sync_queue_drop, stats.sync_frame_drop,
+	       stats.tei, stats.cc_errors, stats.cfo_hz, stats.cfo_switches,
+	       stats.flywheel_holds, stats.flywheel_soft_reacq);
+	CHECK(stats.ts_packets > before);
+	CHECK(stats.tei == 0);
+	/* 短い途切れと同じく、途切れで失われたパケットの分だけ CC が
+	 * 1 回飛ぶ (合成送信は PID が 1 つだけのため、最大で 1 回)。 */
+	CHECK(stats.cc_errors <= 1);
+	CHECK(stats.sync_loss == stats.sync_rs_fail + stats.sync_ts_miss +
+	      stats.sync_rs_bad + stats.sync_queue_drop + stats.sync_frame_drop);
+	isdbt_oneseg_destroy(d);
+}
+
 /* フレームの途中から入れても、完全なフレームから TS が出ること。
  * 開始シンボルは 152 (152 % 4 == 0 のため、SP 位相の探索は不要)。
  * 慣らしの 2 フレームの後、フレーム 2 の途中 (シンボル 152) から入れる。 */
@@ -1767,6 +1917,7 @@ int main(void)
 	test_frame_sync_auto();
 	test_frame_sync_reacquire();
 	test_frame_sync_keep_frame();
+	test_tmcc_flywheel();
 	test_datapath_midstream();
 
 	if (failures) {
