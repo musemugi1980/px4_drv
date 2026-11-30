@@ -273,6 +273,16 @@ int isdbt_oneseg_drain_ts(struct isdbt_oneseg *d, u8 *out, u32 max_packets);
 int isdbt_oneseg_stats(struct isdbt_oneseg *d, struct isdbt_oneseg_stats *stats);
 
 /*
+ * チャンネル切り替え用の同期の取り直し。内部の取り直しと同じ状態
+ * (タイミング、直流除去、TMCC、ロック、データ経路) を取り直すが、
+ * 取得済みの frame_off は残す。frame_off はパイプライン遅延の定数で、
+ * 切り替えの前後で変わらないことが実信号での確認で分かっているため、
+ * 切り替えのたびに取り直さない。内部の取り直し (TMCC を見失った場合
+ * など) は従来どおり frame_off の取り直しも行う。
+ */
+void isdbt_oneseg_reset_sync_keep_frame(struct isdbt_oneseg *d);
+
+/*
  * 単体試験から呼べる純粋関数。
  */
 

@@ -1618,6 +1618,85 @@ static void test_frame_sync_reacquire(void)
 	isdbt_oneseg_destroy(d);
 }
 
+/* チャンネル切り替えの取り直し (frame_off を保つ)。自動取得でロックした後、
+ * isdbt_oneseg_reset_sync_keep_frame で同期状態だけを捨て、別の流れを
+ * 入れても、取得した frame_off を使ったまま再ロックすること。流れ B は
+ * シンボル 103 から始める (test_frame_sync_reacquire と同じ条件)。
+ * 統計は累積のため、取り直しでは 0 にならない。 */
+static void test_frame_sync_keep_frame(void)
+{
+	struct isdbt_oneseg_config cfg = { .sample_rate = ISDBT_ONESEG_OFDM_RATE_HZ,
+					    .frame_off = ISDBT_ONESEG_FRAME_OFF_AUTO };
+	struct isdbt_oneseg *d = NULL;
+	struct test_tx_data txd;
+	enum isdbt_oneseg_lock lock = ISDBT_ONESEG_UNLOCKED;
+	struct isdbt_oneseg_stats stats;
+	static u8 out[512 * 188];
+	static u8 big[46080 * 2];
+	u32 total = 0, chunk;
+	int n;
+
+	CHECK(isdbt_oneseg_create(&d, &cfg) == 0);
+	/* 流れ A (シンボル 4 から): 自動取得でロックし、TS が出る。 */
+	test_tx_data_init(&txd, 4);
+	for (chunk = 0; chunk < 8; chunk++) {
+		feed_data_symbols(d, &txd, 204);
+		n = isdbt_oneseg_drain_ts(d, out + total * 188, 512 - total);
+		CHECK(n >= 0);
+		total += (u32)n;
+	}
+	CHECK(isdbt_oneseg_lock_state(d, &lock) == 0);
+	CHECK(lock == ISDBT_ONESEG_LOCKED);
+	CHECK(total == 245);
+	CHECK(isdbt_oneseg_stats(d, &stats) == 0);
+	CHECK(stats.ts_packets == 245);
+
+	/* 切り替え: 同期状態だけを捨てる。ロックは外れ、統計は累積のまま。 */
+	isdbt_oneseg_reset_sync_keep_frame(d);
+	CHECK(isdbt_oneseg_lock_state(d, &lock) == 0);
+	CHECK(lock == ISDBT_ONESEG_UNLOCKED);
+	CHECK(isdbt_oneseg_stats(d, &stats) == 0);
+	CHECK(stats.ts_packets == 245);
+
+	/* 流れ B (シンボル 103 から) を、バッファ (4 シンボル = 36864 ペア)
+	 * を超える 1 回の feed() で入れる。test_frame_sync_reacquire と同じく、
+	 * 先頭の 1 シンボル分が捨てられ、残る先頭はシンボル 104 になる。 */
+	test_tx_data_init(&txd, 103);
+	{
+		u32 s;
+
+		for (s = 0; s < 5; s++)
+			test_tx_data_symbol(&txd, big + s * 9216 * 2);
+		CHECK(isdbt_oneseg_feed(d, big, 46080) == 0);
+	}
+	/* 切り替え直後に残っている TS があれば捨てる。 */
+	n = isdbt_oneseg_drain_ts(d, out, 512);
+	CHECK(n >= 0);
+	total = 0;
+	for (chunk = 0; chunk < 8; chunk++) {
+		feed_data_symbols(d, &txd, 204);
+		n = isdbt_oneseg_drain_ts(d, out + total * 188, 512 - total);
+		CHECK(n >= 0);
+		total += (u32)n;
+	}
+	CHECK(isdbt_oneseg_lock_state(d, &lock) == 0);
+	printf("frame sync keep frame: lock=%d (expected %d)\n", (int)lock, (int)ISDBT_ONESEG_LOCKED);
+	CHECK(lock == ISDBT_ONESEG_LOCKED);
+	printf("frame sync keep frame: ts_packets=%u\n", total);
+	CHECK(total > 0);
+	/* 流れ B の送信側もパケット番号 256 から始まる。 */
+	test_check_ts_packets(out, total, 256);
+	CHECK(isdbt_oneseg_stats(d, &stats) == 0);
+	printf("frame sync keep frame: symbols=%u tmcc_frames=%u ts_packets=%u sync_loss=%u tei=%u cc_errors=%u\n",
+	       stats.symbols, stats.tmcc_frames, stats.ts_packets, stats.sync_loss, stats.tei,
+	       stats.cc_errors);
+	CHECK(stats.ts_packets == 245 + total);
+	CHECK(stats.sync_loss == 0);
+	CHECK(stats.tei == 0);
+	CHECK(stats.cc_errors == 0);
+	isdbt_oneseg_destroy(d);
+}
+
 /* フレームの途中から入れても、完全なフレームから TS が出ること。
  * 開始シンボルは 152 (152 % 4 == 0 のため、SP 位相の探索は不要)。
  * 慣らしの 2 フレームの後、フレーム 2 の途中 (シンボル 152) から入れる。 */
@@ -1684,6 +1763,7 @@ int main(void)
 	test_datapath_dc();
 	test_frame_sync_auto();
 	test_frame_sync_reacquire();
+	test_frame_sync_keep_frame();
 	test_datapath_midstream();
 
 	if (failures) {

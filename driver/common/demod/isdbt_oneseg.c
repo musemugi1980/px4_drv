@@ -1344,7 +1344,13 @@ static void oneseg_reset_data(struct isdbt_oneseg *d)
 	d->cc_n = 0;
 }
 
-static void oneseg_reset_sync(struct isdbt_oneseg *d)
+/* 同期の取り直し。rearm_frame が真のときは、自動取得のフレーム同期の
+ * 試行も取り直す。偽のときは、取得済みの frame_off を残す。frame_off は
+ * パイプライン遅延の定数で、チャンネル切り替えの前後で変わらないことが
+ * 実信号での確認で分かっているため、切り替えの取り直しでは残す。
+ * 内部の取り直し (TMCC を見失った場合など) は、従来どおり取り直しも
+ * 行う。手動の指定値は試験用の上書きとして残す。 */
+static void oneseg_reset_sync_impl(struct isdbt_oneseg *d, bool rearm_frame)
 {
 	d->timed = false;
 	d->symbol_start = 0;
@@ -1365,16 +1371,28 @@ static void oneseg_reset_sync(struct isdbt_oneseg *d)
 	memset(&d->tmcc, 0, sizeof(d->tmcc));
 	d->tmcc_valid = false;
 	d->lock = ISDBT_ONESEG_UNLOCKED;
-	/* 自動取得では、取り直しの後の入力列は先頭のフレーム内位置が
-	 * 変わる (チャンネル切り替えや入力の途切れでは、古い frame_off
-	 * が新しい流れに合わない) ため、フレーム同期の試行も取り直す。
-	 * 手動の指定値は試験用の上書きとして残す。 */
-	if (d->frame_off_auto) {
+	/* 自動取得では、取り直しの後の入力列は先頭のフレーム内位置が変わる
+	 * ため、フレーム同期の試行も取り直す。チャンネル切り替えでは
+	 * frame_off は変わらないことが実信号での確認で分かっているため、
+	 * 切り替えの取り直しは isdbt_oneseg_reset_sync_keep_frame を使う。 */
+	if (rearm_frame && d->frame_off_auto) {
 		d->frame_off = 0;
 		d->deint_branch_off = 11;
 		d->frame_sync_needed = true;
 	}
 	oneseg_reset_data(d);
+}
+
+static void oneseg_reset_sync(struct isdbt_oneseg *d)
+{
+	oneseg_reset_sync_impl(d, true);
+}
+
+void isdbt_oneseg_reset_sync_keep_frame(struct isdbt_oneseg *d)
+{
+	if (!d)
+		return;
+	oneseg_reset_sync_impl(d, false);
 }
 
 int isdbt_oneseg_create(struct isdbt_oneseg **out, const struct isdbt_oneseg_config *cfg)
