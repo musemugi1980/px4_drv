@@ -64,8 +64,12 @@ public:
 	std::uint64_t FedPairs() const noexcept { return fed_pairs_; }
 	std::uint64_t TsPackets() const noexcept { return ts_packets_; }
 
-	/* 1 回に処理する 2.4 MS/s の入力 (10 ms 分)。 */
-	static constexpr std::size_t kIqChunkPairs = 24000;
+	/* 1 回に処理する 2.4 MS/s の入力 (10 ms 分)。
+	 * バイト数 (48128) はエンドポイントの最大パケット (512 バイト) の
+	 * 倍数にすること。倍数でないと macOS の libusb が
+	 * LIBUSB_ERROR_OVERFLOW (-EOVERFLOW) を返して読み出しが失敗する。
+	 * 10 ms 分 (24000 ペア) に最も近い倍数を選んである。 */
+	static constexpr std::size_t kIqChunkPairs = 24064;
 	/* 復調器へ 1 回に渡す OFDM レートの入力 (1 シンボル分)。 */
 	static constexpr std::size_t kDemodFeedPairs = 9216;
 
