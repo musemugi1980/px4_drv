@@ -192,6 +192,45 @@ static int itedtv_usb_ctrl_rx(struct itedtv_bus *bus, void *buf, int *len)
 	return ret;
 }
 
+/* ベンダー制御転送 (エンドポイント 0)。RTL2832U のレジスタ読み書きで使う。
+ * WinUsb_ControlTransfer は同期呼び出しで、転送ごとの待ち時間を付けられ
+ * ないため、timeout_ms はここでは使わない。呼び出し側の期限 (ブリッジの
+ * deadline) が操作全体を区切る。 */
+static int itedtv_usb_ctrl_transfer(struct itedtv_bus *bus, u8 bm_request_type, u8 b_request,
+				    u16 w_value, u16 w_index, void *data, u16 length,
+				    u32 timeout_ms)
+{
+	struct usb_device *dev = bus->usb.dev;
+	WINUSB_SETUP_PACKET setup = { 0 };
+	ULONG transferred = 0;
+	int ret = 0;
+
+	(void)timeout_ms;
+	if (!data && length)
+		return -EINVAL;
+	setup.RequestType = bm_request_type;
+	setup.Request = b_request;
+	setup.Value = w_value;
+	setup.Index = w_index;
+	setup.Length = length;
+	if (!WinUsb_ControlTransfer(dev->winusb, setup, data, length, &transferred, NULL))
+		ret = -winerr_to_errno(bus->dev);
+	usb_history_record(USB_HISTORY_CONTROL,
+			   (bm_request_type & 0x80) ? USB_HISTORY_IN : USB_HISTORY_OUT,
+			   b_request, w_value, w_index, length,
+			   ret ? ret : (int)transferred, data, length);
+	if (ret) {
+		usb_history_dump();
+		return ret;
+	}
+	/* 部分送信を成功扱いすると、ブリッジが不完全な応答を受け取る。 */
+	if (transferred != length) {
+		usb_history_dump();
+		return -EIO;
+	}
+	return 0;
+}
+
 static int itedtv_usb_stream_rx(struct itedtv_bus *bus, void *buf, int *len, int timeout)
 {
 	int ret = 0;
@@ -748,6 +787,7 @@ int itedtv_bus_init(struct itedtv_bus *bus)
 
 		bus->ops.ctrl_tx = itedtv_usb_ctrl_tx;
 		bus->ops.ctrl_rx = itedtv_usb_ctrl_rx;
+		bus->ops.ctrl_transfer = itedtv_usb_ctrl_transfer;
 		bus->ops.stream_rx = itedtv_usb_stream_rx;
 		bus->ops.start_streaming = itedtv_usb_start_streaming;
 		bus->ops.stop_streaming = itedtv_usb_stop_streaming;

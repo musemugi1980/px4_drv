@@ -40,6 +40,14 @@ struct itedtv_bus;
 struct itedtv_bus_operations {
 	int (*ctrl_tx)(struct itedtv_bus *bus, void *buf, int len);
 	int (*ctrl_rx)(struct itedtv_bus *bus, void *buf, int *len);
+	/* ベンダー制御転送 (エンドポイント 0)。RTL2832U のレジスタ読み書きで
+	 * 使う。bm_request_type は 0x40 (OUT) か 0xC0 (IN)、b_request は 0。
+	 * 要求した長さだけ転送できたときに 0 を返し、短い転送は -EIO とする。
+	 * WinUSB 側は WinUsb_ControlTransfer に待ち時間を付けられないため、
+	 * timeout_ms はそちらでは使わず、呼び出し側の期限が操作全体を区切る。 */
+	int (*ctrl_transfer)(struct itedtv_bus *bus, u8 bm_request_type, u8 b_request,
+			     u16 w_value, u16 w_index, void *data, u16 length,
+			     u32 timeout_ms);
 	int (*stream_rx)(struct itedtv_bus *bus,
 			 void *buf, int *len,
 			 int timeout);
@@ -123,6 +131,19 @@ static inline int itedtv_bus_ctrl_rx(struct itedtv_bus *bus,
 		return -EINVAL;
 
 	return bus->ops.ctrl_rx(bus, buf, len);
+}
+
+static inline int itedtv_bus_ctrl_transfer(struct itedtv_bus *bus,
+					   u8 bm_request_type, u8 b_request,
+					   u16 w_value, u16 w_index,
+					   void *data, u16 length,
+					   u32 timeout_ms)
+{
+	if (!bus || !bus->ops.ctrl_transfer)
+		return -EINVAL;
+
+	return bus->ops.ctrl_transfer(bus, bm_request_type, b_request,
+				      w_value, w_index, data, length, timeout_ms);
 }
 
 static inline int itedtv_bus_stream_rx(struct itedtv_bus *bus,

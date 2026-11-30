@@ -134,6 +134,43 @@ static int itedtv_usb_ctrl_rx(struct itedtv_bus *bus, void *buf, int *len)
 	return 0;
 }
 
+/* ベンダー制御転送 (エンドポイント 0)。RTL2832U のレジスタ読み書きで使う。
+ * 要求した長さだけ転送できたときに 0 を返し、短い転送は -EIO とする。 */
+static int itedtv_usb_ctrl_transfer(struct itedtv_bus *bus, u8 bm_request_type, u8 b_request,
+				    u16 w_value, u16 w_index, void *data, u16 length,
+				    u32 timeout_ms)
+{
+	libusb_device_handle *handle = bus->usb.dev->handle;
+	int transferred = 0;
+	int ret;
+
+	if (!data && length)
+		return -EINVAL;
+	ret = libusb_control_transfer(handle, bm_request_type, b_request,
+				      w_value, w_index, (unsigned char *)data,
+				      length, timeout_ms);
+	usb_history_record(USB_HISTORY_CONTROL,
+			   (bm_request_type & 0x80) ? USB_HISTORY_IN : USB_HISTORY_OUT,
+			   b_request, w_value, w_index, length,
+			   ret < 0 ? itedtv_usb_error_to_errno(ret) : ret,
+			   data, length);
+	if (ret < 0) {
+		dev_err(bus->dev, "itedtv_usb_ctrl_transfer: libusb_control_transfer() failed (%s)\n",
+		        libusb_strerror(ret));
+		usb_history_dump();
+		return itedtv_usb_error_to_errno(ret);
+	}
+	transferred = ret;
+	/* 部分送信を成功扱いすると、ブリッジが不完全な応答を受け取る。 */
+	if (transferred != length) {
+		dev_err(bus->dev, "itedtv_usb_ctrl_transfer: short transfer (%d/%d)\n",
+		        transferred, length);
+		usb_history_dump();
+		return -EIO;
+	}
+	return 0;
+}
+
 static int itedtv_usb_stream_rx(struct itedtv_bus *bus, void *buf, int *len, int timeout)
 {
 	libusb_device_handle *handle = bus->usb.dev->handle;
@@ -143,8 +180,10 @@ static int itedtv_usb_stream_rx(struct itedtv_bus *bus, void *buf, int *len, int
 	if (!buf || !len || *len <= 0)
 		return -EINVAL;
 
-	/* Endpoint 0x84: Device->Host bulk for TS data */
-	ret = libusb_bulk_transfer(handle, 0x84,
+	/* streaming.endpoint で指定されたバルク入力を使う。既定は 0x84
+	 * (TS 受信) だが、RTL2832U は IQ を 0x81 から読む。 */
+	ret = libusb_bulk_transfer(handle, bus->usb.streaming.endpoint ?
+				   bus->usb.streaming.endpoint : 0x84,
 	                           (unsigned char *)buf, *len,
 	                           &transferred, timeout);
 	*len = transferred;
@@ -501,6 +540,7 @@ int itedtv_bus_init(struct itedtv_bus *bus)
 
 		bus->ops.ctrl_tx        = itedtv_usb_ctrl_tx;
 		bus->ops.ctrl_rx        = itedtv_usb_ctrl_rx;
+		bus->ops.ctrl_transfer  = itedtv_usb_ctrl_transfer;
 		bus->ops.stream_rx      = itedtv_usb_stream_rx;
 		bus->ops.start_streaming = itedtv_usb_start_streaming;
 		bus->ops.stop_streaming  = itedtv_usb_stop_streaming;

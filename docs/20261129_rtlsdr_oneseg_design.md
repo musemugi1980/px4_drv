@@ -100,8 +100,8 @@ Linux のカーネルには、同じ USB ID を登録する DVB-T 用ドライ�
 
 選局 1 回の順序 (チューナーの設定から TS の出力まで):
 
-1. RTL2832U へベンダー制御転送でレジスタを書き、IQ 取り出しの経路を設定する。I2C リピーターを開き、FC0013 の PLL にチャンネルの中心周波数を設定し、利得を設定する。サンプルレートは 2.4 MS/s とし、ホスト側で 8.126984 MHz へアップサンプルしてから復調器へ渡す (resample_poly 640/189、オフライン試験と同じ変換)。復調器は 8.126984 MHz 入力専用のままとする。2026-11-30 にユーザーがアップサンプル方式を決めた。ネイティブ 2.4 MS/s 化は、MacBook での実測で重いと分かってから再検討する。
-2. バルク IN エンドポイント `0x81` から IQ の連続受信を開始する。リングバッファの本数と長さは、T230C の `XferPackets` / `MaxUrbs` に相当する設定として `DeviceDefinition` に持ち、実測で決める。
+1. RTL2832U へベンダー制御転送でレジスタを書き、IQ 取り出しの経路を設定する。I2C リピーターを開き、FC0013 の PLL にチャンネルの中心周波数を設定し、利得を設定する。利得は手動で、既定値は `GainTenthDb=197` (19.7 dB。記録した IQ は -g 400 で取り、FC0013 の表の上限に丸まった)。AGC は設けない。サンプルレートは 2.4 MS/s とし、ホスト側で 8.126984 MHz へアップサンプルしてから復調器へ渡す (resample_poly 640/189、オフライン試験と同じ変換)。復調器は 8.126984 MHz 入力専用のままとする。2026-11-30 にユーザーがアップサンプル方式を決めた。ネイティブ 2.4 MS/s 化は、MacBook での実測で重いと分かってから再検討する。
+2. バルク IN エンドポイント `0x81` から IQ の連続受信を開始する。IQ のリングは `DeviceDefinition` の `IqRingChunks=32` (10 ms 分の塊 × 32、約 320 ms 分) とし、配信バッファーは `ReceiverMaxPackets=16384` とする。リサンプラの出力をためる段で 1 シンボル (9216 ペア) 分を揃えてから復調器へ渡す。復調器の標本バッファは 4 シンボル分しかなく、大きく渡すと先頭で同期が捨てられて取り直しになるためである。
 3. IQ から DC 成分を除き、チャンネルの中心周波数に対する周波数オフセットを補正する。ワンセグはチャンネルの中央セグメントのため、チューナーの中心周波数と復調の中心は一致する。
 4. OFDM 同期を取る。サイクリックプレフィックスの相関でシンボルタイミングを求め、モード 3 (8k FFT、8192 キャリア) として FFT を行う。FFT の結果から、中央セグメントの 432 キャリアだけを取り出す。
 5. 散在パイロット (SP) からチャンネル推定と等化を行い、TMCC を復号する。TMCC から、モード、ガードインターバル、層 A の変調方式と内符号率、時間インタリーブ長を得る。日本の放送の固定値 (モード 3、GI 1/8、QPSK、2/3) と照合する。
@@ -119,13 +119,15 @@ Linux のカーネルには、同じ USB ID を登録する DVB-T 用ドライ�
 | RTL-SDR 制御 | `driver/common/bridge/rtlsdr_usb.c` と `.h` | ベンダー制御転送によるレジスタ書き込み、I2C リピーター経由の FC0013 の PLL と利得、サンプルレートの設定、IQ のバルク取得 | [t230c_usb.c](../driver/common/bridge/t230c_usb.c) |
 | ソフトウェア復調器 | `driver/common/demod/isdbt_oneseg.c` と `.h` | OFDM 同期、FFT、チャンネル推定と等化、TMCC 復号、デインタリーブ、Viterbi、RS(204,188)、TS の出力。復調器は自前実装と決めたため、FFT を含めて ARIB STD-B31 から書き直す。既存ツリーに共通の FFT はないことを確認した | なし (新規の層。gr-isdbt の構成を資料として参照するが、コードの移植はしない) |
 | アップサンプラ | `driver/common/demod/oneseg_resample.c` と `.h` | 2.4 MS/s の IQ を 8.126984 MHz へ変換する (640/189、Kaiser β=5.0、12801 タップのポリフェーズ FIR)。ストリーミング対応 (process/flush/reset)。カーネルへの組み込みは `#error` で止めてあり、ホスト側だけが使う。2026-11-30 に実装した | なし (scipy の resample_poly と同じ設計) |
-| ホスト (WinUSB と macOS) | `host/devices/rtlsdr_device.cpp` と `.hpp` | DriverHost_PX4 の受信機として登録し、共通層を呼ぶ。Windows と macOS で同じソースを使い、OS の USB 差は既存の `itedtv_bus_winusb.c` と `itedtv_bus_libusb.c` の層に任せる | [t230c_device.cpp](../host/devices/t230c_device.cpp) |
+| 信号処理パイプライン | `host/devices/rtlsdr_pipeline.cpp` と `.hpp` | USB に依存しない層。2.4 MS/s の IQ を受け、アップサンプラで OFDM レートへ変換し、復調器へ渡して 188 バイトの TS を出す。復調器へは 1 シンボル (9216 ペア) ずつ渡す。記録した IQ からの単体試験 (`tests/rtlsdr_pipeline_test.cpp`) ができる形にする。2026-11-30 に実装した | なし |
+| ホスト (WinUSB と macOS) | `host/devices/rtlsdr_device.cpp` と `.hpp` | DriverHost_PX4 の受信機として登録し、共通層を呼ぶ。Windows と macOS で同じソースを使い、OS の USB 差は既存の `itedtv_bus_winusb.c` と `itedtv_bus_libusb.c` の層に任せる。デバイス層に OS 分岐は置かない (T230C との違い)。USB スレッド (バルク読み出し → IQ リング) と DSP スレッド (リング → パイプライン → 配信バッファー) の 2 スレッドで動く。2026-11-30 に実装した | [t230c_device.cpp](../host/devices/t230c_device.cpp) |
 
 ホスト層は WinUSB 版と macOS 版で同じソースを使う。ソフトウェア復調器を含む共通層は、最初から両方のホストで共有する。追加先は次のとおりである。
 
-- `host/core/device_factory.cpp` の機種表と `DeviceType` の列挙。機種判定は `DeviceDefinition` を使い、USB の VID と PID だけで判断しない。
-- `winusb/src/DriverHost_PX4/DriverHost_PX4.vcxproj` と `macos/CMakeLists.txt` のソース一覧 (macOS 側の追加は段階 4 で行う)。
-- `winusb/pkg/DriverHost_PX4/DriverHost_PX4.ini` と `macos/DriverHost_PX4.ini` の機種定義 (macOS 側の追加は段階 4 で行う)。転送長と URB 数の初期値は実測まで仮置きと明記する。
+- `host/core/device_factory.cpp` の機種表と `DeviceType` の列挙。機種判定は `DeviceDefinition` を使い、USB の VID と PID だけで判断しない。`RTLSDR` を `DeviceType` に加え、機種表と生成分岐へ入れた。2026-11-30 に実装した。
+- `winusb/src/DriverHost_PX4/DriverHost_PX4.vcxproj` と `macos/CMakeLists.txt` のソース一覧。macOS 側も 2026-11-30 に段階 2 のうちに追加した (当初は段階 4 としていたが、ユーザーの求めで前倒しした)。`macos/CMakeLists.txt` には、ホスト専用の復調器ソース (`isdbt_oneseg.c`、`oneseg_resample.c`) を `HOST_DEMOD_C_SRCS` として別にし、DriverHost_PX4 本体と `device_parity_test`、`shared_stream_failure_test` へ加えた。カーネルと共有する `DRIVER_C_SRCS` には入れない。
+- `winusb/pkg/DriverHost_PX4/DriverHost_PX4.ini` と `macos/DriverHost_PX4.ini` の機種定義。macOS 側も 2026-11-30 に段階 2 のうちに追加した。WinUSB は DeviceDefinition 27、macOS は DeviceDefinition 29 で、Type、DeviceInterfaceGUID、受信機の System は両 OS で同じにする (`device_parity_test` が一致を求める)。DeviceInterfaceGUID は暫定で、段階 5 で INF を登録するときに確定する。`IqRingChunks=32`、`ReceiverMaxPackets=16384`、`GainTenthDb=197` とした。
+- `driver/common/include/itedtv_bus.h` にベンダー制御転送 (`ctrl_transfer`) を追加し、`itedtv_bus_winusb.c` (WinUsb_ControlTransfer) と `itedtv_bus_libusb.c` (libusb_control_transfer) の両方に実装した。macOS 側の `stream_rx` は、0x84 に固定していたのを `streaming.endpoint` を使うように直し、RTL-SDR の IQ (0x81) を読めるようにした。2026-11-30 に実装した。
 - BonDriver の設定 (`BonDriver_PX4-T.ChSet.txt`)。物理チャンネルと周波数の対応は、既存の地デジ用の表を使う。ワンセグ専用のチャンネル表は作らない。
 - `winusb/pkg/inf/` の INF とカタログ (前述)。
 
@@ -147,7 +149,7 @@ Linux のカーネルには、同じ USB ID を登録する DVB-T 用ドライ�
 **デバイス層**
 
 - TS の取得は、T230C の URB 管理を雛形にする。ただし、IQ の転送と TS の配信は別のバッファであり、IQ のリングバッファの長さと本数は、TS 用の値とは別に実測して決める。仮置きの値で長時間試験をしても、結果が次の本番値に引き継げないためである。
-- チャンネル切り替えは、IQ の受信と OFDM 同期の状態を破棄してから新しい周波数を設定する。
+- チャンネル切り替えは、IQ の受信と OFDM 同期の状態を破棄してから新しい周波数を設定する。復調器の取り直しは `isdbt_oneseg_reset_sync_keep_frame` を使う。`frame_off` はパイプライン遅延の定数で、切り替えの前後で変わらないことが実信号での確認で分かったため、切り替えのたびに取り直さない。実信号での切り替え試験では、ch27_5s_3 から ch27_5s_2 へ切り替えて 1.97 秒で再ロックし、切り替え後の TS もきれいだった。復調器の内部の取り直し (`oneseg_reset_sync`) がフレーム同期を取り直す形は残っているが、切り替えの経路では使わない。
 
 ## 試験
 
@@ -155,7 +157,7 @@ Linux のカーネルには、同じ USB ID を登録する DVB-T 用ドライ�
 
 - RTL-SDR 制御層: チューナーの PLL と利得の設定列を模擬 I/O で再生し、順序、失敗時の中断、切断後の状態破棄を検査する。設定列は、osmocom の librtlsdr の手順を資料とし、試験に使う列だけを定数としてコードへ写す。資料のライセンス表示は GPL-2.0-or-later と確認済みである。
 - 復調器層: 記録した IQ (後述の段階 1 の採取) を入力に、TMCC の復号、Viterbi と RS の誤り訂正、TS の同期を検査する。誤りの入った IQ に対して、訂正不能を成功扱いにしないことを確かめる。
-- ホスト層: WinUSB 側は `device_parity_test` の対象機種へ加える。WinUSB 版は x86 と x64 の双方でビルドする。
+- ホスト層: `device_parity_test` の対象機種へ RTLSDR を加えた。WinUSB 版と macOS 版の機種定義が同じ Type、DeviceInterfaceGUID、System を持つことと、`DeviceType` が RTLSDR を知っていることを確かめる。Linux の USB ID 表には RTL-SDR の ID がないため、`linux_pending` に `0bda:2832` を置いた (ホストだけの受信機で、カーネルモジュールは対応しないため)。`tests/rtlsdr_pipeline_test.cpp` は、記録した IQ をパイプラインへ入れて、ロックと TS のパケット数、同期/TEI/CC のきれいさと、切り替え後の再ロックを確かめる。WinUSB 版は x86 と x64 の双方でビルドする。
 - 既存の TS 同期判定試験を、ソフトウェア復調の TS に合わせて拡張する必要があるかを、実機の TS を確認した後で判断する。
 
 ### 実機試験
@@ -176,7 +178,7 @@ Linux のカーネルには、同じ USB ID を登録する DVB-T 用ドライ�
 |---|---|---|
 | 0 | 対象の SDR の特定と、ライセンスの確認 | USB ID `0bda:2832` (Realtek RTL2832U) は確認済みであり、チューナーは `rtl_eeprom` で確認されている (Device 020 が FC0013、Device 021 が FC0012)。両方のチューナーに対応することが決まっている。シリアルは `77771111153705700` と記録され、2 台で同じである。2 台とも EEPROM はないため、シリアルの書き換えはできない。区別の方法 (チューナー種別の読み取り、バス/デバイス番号、デバイスのインデックス) が決まっている。現在の Windows ドライバー状態が記録されている。ライセンスは確認済みである。gr-isdbt の `LICENSE` は GPL-3.0-or-later と読めたため、コードの移植はできないことが決まっている。librtlsdr は GPL-2.0-or-later と読めたため、制御手順の資料としての参照は問題ないことが決まっている |
 | 1 | 共通の復調器層と、模擬 I/O の自動試験。入力は記録した IQ | 記録した IQ から、同期喪失、transport error、continuity error が 0 の TS が出る。**出ない場合は、ホスト側の受信機を作らない** |
-| 2 | RTL-SDR 制御層と、WinUSB のホスト側受信機。実機でワンセグのロック率の測定 | 複数の UHF チャンネルで、選局 1 回あたりのロックが再現し、一度ロックしたら維持される。ロック率が低く、利得とサンプルレートの調整でも上がらない場合は、OS ごとの実装へ進まない |
+| 2 | RTL-SDR 制御層と、WinUSB のホスト側受信機。実機でワンセグのロック率の測定 | 複数の UHF チャンネルで、選局 1 回あたりのロックが再現し、一度ロックしたら維持される。ロック率が低く、利得とサンプルレートの調整でも上がらない場合は、OS ごとの実装へ進まない。ホスト側受信機 (WinUSB と macOS の両方) の実装は 2026-11-30 に済み、記録した IQ での試験まで確認したが、実機でのロック率測定はこれからで、この完了条件はまだ満たしていない |
 | 3 | EIT の確認と、BonDriver 経由の視聴 | 1 チャンネル分の EIT (p/f) から番組名と開始・終了時刻が得られ、TS の映像・音声が再生できる |
 | 4 | macOS のホストへの共通層の共有と、Windows との parity 確認 | macOS の DriverHost_PX4 から TS が取得でき、チャンネル切り替え、切断、終了で状態が残らない。Windows と同じ条件で、ロック率と同期エラーに差がない。**差がある場合は、共通層ではなく OS ごとの USB 転送を疑い、原因の調査へ戻る** |
 | 5 | WinUSB の INF とカタログ、利用者向け文書 | クリーンなチェックアウトで `verify.ps1` が通る。ベンダードライバーとの切り替え手順が実機で確認できている |
@@ -186,6 +188,7 @@ Linux のカーネルには、同じ USB ID を登録する DVB-T 用ドライ�
 
 ## 未確認の事項
 
+- ホスト側受信機は 2026-11-30 に実装し、記録した IQ での試験と macOS の CMake ビルドまで確認した。`tests/rtlsdr_pipeline_test.cpp` に記録した ch27 の IQ を入れると、ch27_5s_3 は 1140 パケット、切り替え後の ch27_5s_2 は 884 パケットで、どちらも LOCKED し、sync_loss / TEI / CC エラーは 0 だった。macOS の `DriverHost_PX4` はビルドして起動し、.ini を読んで異常なく終了することまで確認した (実機なし)。実機でのロック率測定と Windows ビルドは未確認である。
 - 対象の SDR のチューナーは `rtl_eeprom` で確認済みである (Device 020 が FC0013、Device 021 が FC0012)。2 台とも EEPROM はないため、シリアルの書き換えはできない。区別はデバイスのインデックスまたはバス/デバイス番号で行う。現在の Windows ドライバー状態 (WinUSB/Zadig とベンダードライバーのどちらか) も未確認である。
 - FC0013 の PLL と利得の設定列。osmocom の librtlsdr の手順を資料とする方向だが、設定値の読み取りとライセンス表示の確認はこれからである。
 - 復調の CPU 使用率。2.4 MS/s の IQ に対する FFT と Viterbi の負荷は、実機での計測が必要である。
@@ -197,7 +200,7 @@ Linux のカーネルには、同じ USB ID を登録する DVB-T 用ドライ�
 - macOS の実機の有無と機種。macOS での実機確認には Mac の実機が必要であり、手元にあるかは未確認である。
 - macOS が RTL-SDR ドングルのインターフェースを先に占有するか。
 - 30 分以上の連続受信、再接続後の再利用。
-- 記録した IQ (ch27、5 秒、2.4 MS/s を 8.126984 MHz へ再標本化) での復調は、2026-11-30 に TS まで到達した。周波数オフセットの補正は同日に復調器の内部へ入り、事前の補正は要らない。ch27_5s_3 は LOCKED (1.039 秒)、1140 パケット、ch27_5s_2 は LOCKED (1.973 秒)、884 パケットで、sync_loss / TEI / CC エラーは 0。補正周波数の推定値は +9412 Hz から +9471 Hz へ追従し、+13 Hz/s のドリフトと合う。送信側の規約として、パンクチャは X1,Y1,Y2 (X2 を落とす)、バイトインタリーブの分岐は (f-1) mod 12、エネルギー拡散の PRBS 初期値は 0x4a80 を 7 段進めた 0x4095 であることが、実信号での確認で確定した。SP の PRBS のフィードバックタップの誤りは、実信号での確認で見つかり、STD-B31 Table 3-16 と照合して修正した (13/13 のセグメント初期値と一致)。ホスト側のアップサンプラは 2026-11-30 に `driver/common/demod/oneseg_resample.{c,h}` へ入り、生の 2.4 MS/s 録音を C のリサンプラ経由で復調したところ、ch27_5s_3 は LOCKED (1.039 秒)、1140 パケット、ch27_5s_2 は LOCKED (1.973 秒)、884 パケットで、scipy ベースラインと TS 出力はバイト同一だった。標本レベルでは 99.999% が完全一致し、一致しないのはクリップのピークで 4 標本だけだった。リサンプラ単体は 5 秒分で 1.65 秒 (-O2) で、実時間の 0.33 倍だった。
+- 記録した IQ (ch27、5 秒、2.4 MS/s を 8.126984 MHz へ再標本化) での復調は、2026-11-30 に TS まで到達した。周波数オフセットの補正は同日に復調器の内部へ入り、事前の補正は要らない。ch27_5s_3 は LOCKED (1.039 秒)、1140 パケット、ch27_5s_2 は LOCKED (1.973 秒)、884 パケットで、sync_loss / TEI / CC エラーは 0。補正周波数の推定値は +9412 Hz から +9471 Hz へ追従し、+13 Hz/s のドリフトと合う。送信側の規約として、パンクチャは X1,Y1,Y2 (X2 を落とす)、バイトインタリーブの分岐は (f-1) mod 12、エネルギー拡散の PRBS 初期値は 0x4a80 を 7 段進めた 0x4095 であることが、実信号での確認で確定した。SP の PRBS のフィードバックタップの誤りは、実信号での確認で見つかり、STD-B31 Table 3-16 と照合して修正した (13/13 のセグメント初期値と一致)。ホスト側のアップサンプラは 2026-11-30 に `driver/common/demod/oneseg_resample.{c,h}` へ入り、生の 2.4 MS/s 記録を C のリサンプラ経由で復調したところ、ch27_5s_3 は LOCKED (1.039 秒)、1140 パケット、ch27_5s_2 は LOCKED (1.973 秒)、884 パケットで、scipy ベースラインと TS 出力はバイト同一だった。標本レベルでは 99.999% が完全一致し、一致しないのはクリップのピークで 4 標本だけだった。リサンプラ単体は 5 秒分で 1.65 秒 (-O2) で、実時間の 0.33 倍だった。
 - フレームの開始位置は、受信の開始点で決まるため、設定値 `frame_off` で与える暫定の形になっている (ch27 の記録では 473)。分岐位相は (frame_off - 1) mod 12、PRBS の位相はフレーム位置から決まる。実行時に最初のフレームの Viterbi 出力から 12 分岐位相 × 0x47 グリッドを試し、RS 検査で確かめる自動取得は、2026-11-30 に入った。手動の `frame_off` は試験用の上書きとして残る。473 の導出は `isdbt_oneseg.h` にある。シンボル 0 から始める合成試験だけは、送信側インタリーブの初期状態が定常と異なるため、開始シンボルを 4 にしている。
 
 ## 実装元と権利

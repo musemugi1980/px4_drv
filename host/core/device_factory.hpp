@@ -31,6 +31,8 @@ enum class DeviceType : std::uint32_t {
 	HZ2W,
 	UT100B,
 	DTH11,
+	/* RTL2832U ドングル (FC0012/FC0013) による地上波 1seg 受信。ホストだけの受信機で、カーネルモジュールには対応しない。 */
+	RTLSDR,
 	/* USB VID/PIDを持たない内蔵デバイス。Linuxユーザーランド版(PX4_USERLAND)限定。 */
 	XCODE_CARD,
 };

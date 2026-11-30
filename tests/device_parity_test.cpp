@@ -572,6 +572,8 @@ int main()
 		{0x1738, 0x5211},
 		/* DT-H11/U2 は device モードのリンク暗号 (CEPM) をユーザー空間のホストだけで扱い、カーネルモジュールは未対応。 */
 		{0x0411, 0x01da},
+		/* RTL2832U ドングル (FC0012/FC0013) による地上波 1seg 受信は、ホスト (WinUSB、macOS) だけが行い、カーネルモジュールは対応しない。 */
+		{0x0bda, 0x2832},
 	};
 	const auto linux_ids = LoadLinuxIds(root);
 	if (linux_ids.empty()) {

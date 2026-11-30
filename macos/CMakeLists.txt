@@ -148,6 +148,8 @@ set(SHARED_CXX_SRCS
     "${HOST_SRC}/devices/pxmlt_device.cpp"
     "${HOST_SRC}/devices/t230c_device.cpp"
     "${HOST_SRC}/devices/t230c_protocol.cpp"
+    "${HOST_SRC}/devices/rtlsdr_device.cpp"
+    "${HOST_SRC}/devices/rtlsdr_pipeline.cpp"
     "${HOST_SRC}/core/ts_stream_diagnostics.cpp"
     "${HOST_SRC}/devices/t230c_silicon.cpp"
     "${HOST_SRC}/devices/siano_device.cpp"
@@ -180,6 +182,7 @@ set(DRIVER_C_SRCS
     "${DRIVER_DIR}/common/bridge/it930x.c"
     "${DRIVER_DIR}/common/bridge/siano_wire_core.c"
     "${DRIVER_DIR}/common/bridge/t230c_usb.c"
+    "${DRIVER_DIR}/common/bridge/rtlsdr_usb.c"
     "${DRIVER_DIR}/common/torne/torne_bridge.c"
     "${DRIVER_DIR}/common/torne/torne_dib.c"
     "${DRIVER_DIR}/common/torne/torne_card.c"
@@ -216,6 +219,13 @@ set(DRIVER_C_SRCS
     "${DRIVER_DIR}/common/ts/tsmf.c"
 )
 
+# ISDB-T ワンセグのソフトウェア復調器とアップサンプラ (ホスト専用。
+# カーネルモジュールには含めないため、DRIVER_C_SRCS とは別にする)。
+set(HOST_DEMOD_C_SRCS
+    "${DRIVER_DIR}/common/demod/isdbt_oneseg.c"
+    "${DRIVER_DIR}/common/demod/oneseg_resample.c"
+)
+
 # ---------------------------------------------------------------------------
 # Executable
 # ---------------------------------------------------------------------------
@@ -224,6 +234,7 @@ add_executable(DriverHost_PX4
     ${MACOS_CXX_SRCS}
     ${SHARED_CXX_SRCS}
     ${DRIVER_C_SRCS}
+    ${HOST_DEMOD_C_SRCS}
 )
 
 target_link_directories(DriverHost_PX4 PRIVATE ${LIBUSB_LIBRARY_DIRS})
@@ -324,6 +335,22 @@ if(BUILD_TESTING)
         "${HOST_SRC}/common")
     target_link_libraries(isdbt_oneseg_test PRIVATE m)
     add_test(NAME isdbt_oneseg_test COMMAND isdbt_oneseg_test)
+
+    # RTL-SDR の IQ から TS を出す信号処理パイプライン (ホスト専用)。
+    # 記録した IQ を引数に渡すと、ロックと TS の確認まで行う。
+    add_executable(rtlsdr_pipeline_test
+        "${REPO_ROOT}/tests/rtlsdr_pipeline_test.cpp"
+        "${HOST_SRC}/devices/rtlsdr_pipeline.cpp"
+        "${DRIVER_DIR}/common/demod/isdbt_oneseg.c"
+        "${DRIVER_DIR}/common/demod/oneseg_resample.c")
+    target_compile_definitions(rtlsdr_pipeline_test PRIVATE _DEFAULT_SOURCE)
+    target_include_directories(rtlsdr_pipeline_test PRIVATE
+        "${DRIVER_DIR}/common/demod"
+        "${MACOS_SRC}/DriverHost_PX4"
+        "${HOST_SRC}/common"
+        "${HOST_SRC}/devices")
+    target_link_libraries(rtlsdr_pipeline_test PRIVATE m)
+    add_test(NAME rtlsdr_pipeline_test COMMAND rtlsdr_pipeline_test)
 
     # USB deviceの取得だけをテスト側で置き換え、実際の受信callbackを使う。
     set(STREAM_TEST_MACOS_CXX_SRCS ${MACOS_CXX_SRCS})
@@ -489,7 +516,7 @@ if(BUILD_TESTING)
     list(REMOVE_ITEM PARITY_TEST_MACOS_CXX_SRCS "${MACOS_SRC}/DriverHost_PX4/main.cpp")
     add_executable(device_parity_test
         "${REPO_ROOT}/tests/device_parity_test.cpp"
-        ${MACOS_C_SRCS} ${PARITY_TEST_MACOS_CXX_SRCS} ${SHARED_CXX_SRCS} ${DRIVER_C_SRCS})
+        ${MACOS_C_SRCS} ${PARITY_TEST_MACOS_CXX_SRCS} ${SHARED_CXX_SRCS} ${DRIVER_C_SRCS} ${HOST_DEMOD_C_SRCS})
     target_compile_definitions(device_parity_test PRIVATE PX4_REPO_ROOT="${REPO_ROOT}")
     target_link_directories(device_parity_test PRIVATE ${LIBUSB_LIBRARY_DIRS})
     target_link_libraries(device_parity_test PRIVATE ${LIBUSB_LIBRARIES}
@@ -500,7 +527,7 @@ if(BUILD_TESTING)
     # 模擬 bus と IT930x の制御応答で実際の SetCapture() から検証する。
     add_executable(shared_stream_failure_test
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/shared_stream_failure_test.cpp"
-        ${MACOS_C_SRCS} ${STREAM_TEST_MACOS_CXX_SRCS} ${SHARED_CXX_SRCS} ${DRIVER_C_SRCS})
+        ${MACOS_C_SRCS} ${STREAM_TEST_MACOS_CXX_SRCS} ${SHARED_CXX_SRCS} ${DRIVER_C_SRCS} ${HOST_DEMOD_C_SRCS})
     target_link_directories(shared_stream_failure_test PRIVATE ${LIBUSB_LIBRARY_DIRS})
     target_link_libraries(shared_stream_failure_test PRIVATE ${LIBUSB_LIBRARIES}
         ${PX4_PLATFORM_LIBS})
@@ -558,6 +585,12 @@ if(BUILD_TESTING)
         "${HOST_SRC}/common/msg_log.c"
         "${MACOS_SRC}/common/msg.c")
     add_test(NAME t230c_common_test COMMAND t230c_common_test)
+    # RTL-SDR USB 制御層 (ホスト専用。カーネルモジュールには含めない)。
+    add_executable(rtlsdr_usb_test
+        "${REPO_ROOT}/tests/rtlsdr_usb_test.c"
+        "${DRIVER_DIR}/common/bridge/rtlsdr_usb.c")
+    target_compile_definitions(rtlsdr_usb_test PRIVATE _DEFAULT_SOURCE)
+    add_test(NAME rtlsdr_usb_test COMMAND rtlsdr_usb_test)
     add_executable(t230c_pipe_timeout_test
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/t230c_pipe_timeout_test.cpp")
     add_test(NAME t230c_pipe_timeout_test COMMAND t230c_pipe_timeout_test)

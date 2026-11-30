@@ -256,6 +256,7 @@
     <ClCompile Include="..\..\..\driver\common\tuner\r850.c" />
     <ClCompile Include="..\..\..\driver\common\tuner\rt710.c" />
     <ClCompile Include="..\..\..\driver\common\bridge\t230c_usb.c" />
+    <ClCompile Include="..\..\..\driver\common\bridge\rtlsdr_usb.c" />
     <ClCompile Include="..\..\..\driver\common\torne\torne_bridge.c" />
     <ClCompile Include="..\..\..\driver\common\torne\torne_dib.c" />
     <ClCompile Include="..\..\..\driver\common\torne\torne_card.c" />
@@ -302,6 +303,8 @@
     <ClCompile Include="..\..\..\host\devices\isdb2056_device.cpp" />
     <ClCompile Include="..\..\..\host\devices\isdbt2071_device.cpp" />
     <ClCompile Include="..\..\..\host\devices\t230c_device.cpp" />
+    <ClCompile Include="..\..\..\host\devices\rtlsdr_device.cpp" />
+    <ClCompile Include="..\..\..\host\devices\rtlsdr_pipeline.cpp" />
     <ClCompile Include="..\..\..\host\devices\t230c_protocol.cpp" />
     <ClCompile Include="..\..\..\host\core\ts_stream_diagnostics.cpp" />
     <ClCompile Include="..\..\..\host\devices\t230c_silicon.cpp" />
@@ -363,10 +366,13 @@
     <ClInclude Include="..\..\..\host\devices\isdb2056_device.hpp" />
     <ClInclude Include="..\..\..\host\devices\isdbt2071_device.hpp" />
     <ClInclude Include="..\..\..\host\devices\t230c_device.hpp" />
+    <ClInclude Include="..\..\..\host\devices\rtlsdr_device.hpp" />
+    <ClInclude Include="..\..\..\host\devices\rtlsdr_pipeline.hpp" />
     <ClInclude Include="..\..\..\host\devices\t230c_protocol.hpp" />
     <ClInclude Include="..\..\..\host\core\ts_stream_diagnostics.hpp" />
     <ClInclude Include="..\..\..\host\devices\t230c_silicon.hpp" />
     <ClInclude Include="..\..\..\driver\common\bridge\t230c_usb.h" />
+    <ClInclude Include="..\..\..\driver\common\bridge\rtlsdr_usb.h" />
     <ClInclude Include="..\..\..\driver\common\torne\torne_core.h" />
     <ClInclude Include="..\..\..\driver\common\torne\torne_card.h" />
     <ClInclude Include="..\..\..\driver\common\torne\torne_dib.h" />
