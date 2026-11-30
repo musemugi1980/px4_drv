@@ -1173,6 +1173,23 @@ int rtlsdr_usb_tune(struct rtlsdr_usb *usb, rtlsdr_u32 freq_hz,
 	return rtlsdr_usb_set_gain(usb, gain_tenth_db);
 }
 
+/* USB エンドポイント A の FIFO を流し直す (librtlsdr の rtlsdr_reset_buffer と同じ)。
+ * 読み出しの直前に呼ばないと復調器がサンプルを送り出さず、バルク読み出しが
+ * タイムアウトし続ける。EPA_CTL へ 0x1002 を書いてリセットをかけ、0x0000 で解除する。 */
+int rtlsdr_usb_reset_buffer(struct rtlsdr_usb *usb)
+{
+	int ret;
+
+	if (!usb || !usb->ops)
+		return -EINVAL;
+	ret = rtlsdr_usb_write_reg(usb, RTLSDR_USB_BLOCK_USB,
+				   RTLSDR_USB_EPA_CTL, 0x1002, 2);
+	if (ret)
+		return ret;
+	return rtlsdr_usb_write_reg(usb, RTLSDR_USB_BLOCK_USB,
+				    RTLSDR_USB_EPA_CTL, 0x0000, 2);
+}
+
 int rtlsdr_usb_read_iq(struct rtlsdr_usb *usb, rtlsdr_u8 *data, size_t size,
 		       size_t *actual, rtlsdr_u32 timeout_ms)
 {

@@ -428,6 +428,15 @@ int RtlsdrDevice::StartStreaming()
 	iq_ring_.Start();
 	stop_threads_ = false;
 	stream_failed_ = false;
+	/* 読み出しの直前に USB の FIFO を流し直す。呼ばないと復調器が
+	 * サンプルを送り出さず、バルク読み出しがタイムアウトし続ける。 */
+	{
+		const int reset_ret = rtlsdr_usb_reset_buffer(&usb_);
+		if (reset_ret) {
+			iq_ring_.Stop();
+			return reset_ret;
+		}
+	}
 	try {
 		usb_thread_ = std::thread(&RtlsdrDevice::UsbThreadMain, this);
 		dsp_thread_ = std::thread(&RtlsdrDevice::DspThreadMain, this);

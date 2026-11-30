@@ -26,6 +26,7 @@
  *   rtlsdr_usb_open() (ベースバンド初期化、チューナー検出と初期化)
  *   -> rtlsdr_usb_set_sample_rate() (2.4 MS/s)
  *   -> rtlsdr_usb_tune() (中心周波数と利得)
+ *   -> rtlsdr_usb_reset_buffer() (読み出し直前、USB の FIFO を流し直す)
  *   -> rtlsdr_usb_read_iq() の繰り返し (ホスト層がリングバッファへ)
  * チューナーの PLL と利得の設定は、途中で失敗したら IQ の受信へ進まず
  * 失敗を返す。I2C リピーターは、設定の呼び出しの内側で開閉する。
@@ -130,6 +131,7 @@ int rtlsdr_usb_set_gain_mode(struct rtlsdr_usb *usb, bool manual);
 int rtlsdr_usb_set_gain(struct rtlsdr_usb *usb, int gain_tenth_db);
 int rtlsdr_usb_tune(struct rtlsdr_usb *usb, rtlsdr_u32 freq_hz,
 		    int gain_tenth_db);
+int rtlsdr_usb_reset_buffer(struct rtlsdr_usb *usb);
 int rtlsdr_usb_read_iq(struct rtlsdr_usb *usb, rtlsdr_u8 *data, size_t size,
 		       size_t *actual, rtlsdr_u32 timeout_ms);
 int rtlsdr_usb_get_tuner_gains(enum rtlsdr_tuner tuner, const int **gains);

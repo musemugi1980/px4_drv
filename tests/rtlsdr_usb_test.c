@@ -930,6 +930,23 @@ static int test_close(void)
 	return 0;
 }
 
+static int test_reset_buffer(void)
+{
+	struct rtlsdr_mock mock = { 0 };
+	struct rtlsdr_usb usb;
+	static const struct expected_out expected[] = {
+		{ 0x2148, 0x0110, 2, { 0x10, 0x02 } },
+		{ 0x2148, 0x0110, 2, { 0x00, 0x00 } },
+	};
+
+	CHECK(rtlsdr_usb_init(&usb, &mock_ops, &mock, 300) == 0);
+	CHECK(rtlsdr_usb_reset_buffer(&usb) == 0);
+	CHECK(check_out_log(&mock, expected,
+			     sizeof(expected) / sizeof(expected[0])) == 0);
+	CHECK(rtlsdr_usb_reset_buffer(NULL) == -EINVAL);
+	return 0;
+}
+
 int main(void)
 {
 	CHECK(test_init_validation() == 0);
@@ -943,6 +960,7 @@ int main(void)
 	CHECK(test_tune_failure_closes_repeater() == 0);
 	CHECK(test_deadline() == 0);
 	CHECK(test_read_iq() == 0);
+	CHECK(test_reset_buffer() == 0);
 	CHECK(test_gains() == 0);
 	CHECK(test_close() == 0);
 	return 0;
