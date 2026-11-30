@@ -182,10 +182,21 @@ static int itedtv_usb_stream_rx(struct itedtv_bus *bus, void *buf, int *len, int
 
 	/* streaming.endpoint で指定されたバルク入力を使う。既定は 0x84
 	 * (TS 受信) だが、RTL2832U は IQ を 0x81 から読む。 */
-	ret = libusb_bulk_transfer(handle, bus->usb.streaming.endpoint ?
-				   bus->usb.streaming.endpoint : 0x84,
+	unsigned char endpoint = bus->usb.streaming.endpoint ?
+				 bus->usb.streaming.endpoint : 0x84;
+	ret = libusb_bulk_transfer(handle, endpoint,
 	                           (unsigned char *)buf, *len,
 	                           &transferred, timeout);
+	if (ret == LIBUSB_ERROR_PIPE && transferred == 0) {
+		/* エンドポイントがストールしていると、読み出しが EPIPE で
+		 * 失敗する。非同期の受信開始 (start_streaming) と同じよう
+		 * にハルトを解除してから、1 回だけ読み直す。librtlsdr も
+		 * 受信の前に同じ解除を行う。 */
+		libusb_clear_halt(handle, endpoint);
+		ret = libusb_bulk_transfer(handle, endpoint,
+		                           (unsigned char *)buf, *len,
+		                           &transferred, timeout);
+	}
 	*len = transferred;
 
 	return ret ? itedtv_usb_error_to_errno(ret) : 0;
