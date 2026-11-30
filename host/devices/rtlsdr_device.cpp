@@ -269,7 +269,7 @@ void RtlsdrDevice::LogStreamStats(std::uint64_t now_ms, bool force) noexcept
 		}
 	}
 	msg_log_at(PX4_LOG_INFO, PX4_LOG_CAT_TS,
-		   "RTLSDR stream stats: host_index=%s iq_reads=%u iq_bytes=%llu iq_errors=%u iq_timeouts=%u iq_short_reads=%u iq_dropped_chunks=%llu iq_dropped_bytes=%llu ts_written=%llu ts_dropped=%llu demod_symbols=%u demod_tmcc=%u demod_ts=%u demod_sync_loss=%u(rs=%u,miss=%u,bad=%u,q=%u,frm=%u) demod_tei=%u demod_cc=%u demod_cfo=%.1f demod_cfo_sw=%u\n",
+		   "RTLSDR stream stats: host_index=%s iq_reads=%u iq_bytes=%llu iq_errors=%u iq_timeouts=%u iq_short_reads=%u iq_dropped_chunks=%llu iq_dropped_bytes=%llu ts_written=%llu ts_dropped=%llu demod_symbols=%u demod_tmcc=%u demod_ts=%u demod_sync_loss=%u(rs=%u,miss=%u,bad=%u,q=%u,frm=%u) demod_tei=%u demod_cc=%u demod_cfo=%.1f demod_cfo_sw=%u demod_fw_holds=%u demod_fw_soft=%u\n",
 		   dev_.device_name,
 		   static_cast<unsigned int>(usb_.iq_reads),
 		   static_cast<unsigned long long>(usb_.iq_bytes),
@@ -292,7 +292,9 @@ void RtlsdrDevice::LogStreamStats(std::uint64_t now_ms, bool force) noexcept
 		   static_cast<unsigned int>(demod_stats.tei),
 		   static_cast<unsigned int>(demod_stats.cc_errors),
 		   static_cast<double>(demod_stats.cfo_hz),
-		   static_cast<unsigned int>(demod_stats.cfo_switches));
+		   static_cast<unsigned int>(demod_stats.cfo_switches),
+		   static_cast<unsigned int>(demod_stats.flywheel_holds),
+		   static_cast<unsigned int>(demod_stats.flywheel_soft_reacq));
 }
 
 /* USB スレッド: 同期バルク読み出しを繰り返し、IQ をリングへ入れる。 */
