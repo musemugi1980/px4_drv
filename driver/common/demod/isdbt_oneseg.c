@@ -1621,6 +1621,7 @@ static void oneseg_ts_emit(struct isdbt_oneseg *d, const u8 *packet)
 	if (packet[0] != 0x47) {
 		/* RS の誤訂正などで同期バイトが壊れたものは出さない。 */
 		d->stats.sync_loss++;
+		d->stats.sync_rs_bad++;
 		return;
 	}
 	if (packet[1] & 0x80)
@@ -1649,6 +1650,7 @@ static void oneseg_ts_emit(struct isdbt_oneseg *d, const u8 *packet)
 		d->ts_q_head = (d->ts_q_head + 1) % ISDBT_ONESEG_TS_QUEUE_PACKETS;
 		d->ts_q_count--;
 		d->stats.sync_loss++;
+		d->stats.sync_queue_drop++;
 	}
 	memcpy(d->ts_queue[d->ts_q_tail], packet, ISDBT_ONESEG_TS_LEN);
 	d->ts_q_tail = (d->ts_q_tail + 1) % ISDBT_ONESEG_TS_QUEUE_PACKETS;
@@ -1707,6 +1709,7 @@ static void oneseg_process_deint(struct isdbt_oneseg *d)
 			if (d->deint_buf[consumed] != 0x47) {
 				/* 同期が外れたため、取り直す。 */
 				d->stats.sync_loss++;
+				d->stats.sync_ts_miss++;
 				d->deint_synced = false;
 				continue;
 			}
@@ -1727,6 +1730,7 @@ static void oneseg_process_deint(struct isdbt_oneseg *d)
 				oneseg_ts_emit(d, packet);
 			} else {
 				d->stats.sync_loss++;
+				d->stats.sync_rs_fail++;
 			}
 			consumed += ONESEG_RS_LEN;
 		}
@@ -1874,6 +1878,7 @@ static void oneseg_process_frame(struct isdbt_oneseg *d, const u8 *frame_bits)
 	if (rc != 0) {
 		/* 起きないはずの内部エラー。フレームを捨てる。 */
 		d->stats.sync_loss += ISDBT_ONESEG_TS_PER_FRAME;
+		d->stats.sync_frame_drop += ISDBT_ONESEG_TS_PER_FRAME;
 		return;
 	}
 	/* テール分の 16 バイト (128 情報ビット) を飛ばし、フレームの 13,056 バイトを使う。
@@ -2274,6 +2279,8 @@ int isdbt_oneseg_feed(struct isdbt_oneseg *d, const u8 *iq, u32 npairs)
 				d->buf_len = 0;
 				d->sp_phase_offset = (d->sp_phase_offset + 1) % 4;
 			}
+			/* TMCC が読めず取り直した回数。sync_loss には含まない。 */
+			d->stats.cfo_switches++;
 			oneseg_reset_sync(d);
 			break;
 		}

@@ -1613,6 +1613,9 @@ static void test_frame_sync_reacquire(void)
 	       stats.cc_errors);
 	CHECK(stats.ts_packets == 245 + total);
 	CHECK(stats.sync_loss == 0);
+	/* 内訳の合計が sync_loss と一致すること。 */
+	CHECK(stats.sync_loss == stats.sync_rs_fail + stats.sync_ts_miss +
+	      stats.sync_rs_bad + stats.sync_queue_drop + stats.sync_frame_drop);
 	CHECK(stats.tei == 0);
 	CHECK(stats.cc_errors == 0);
 	isdbt_oneseg_destroy(d);

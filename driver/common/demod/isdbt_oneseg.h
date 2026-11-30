@@ -215,12 +215,19 @@ struct isdbt_oneseg_tmcc {
 /* 段階 1 の完了条件 (同期喪失 / TEI / CC = 0) を数えるための計数。
  * sync_loss は RS で訂正できず捨てたブロックと、同期が見つからず
  * 捨てた区間を数える。tei は、復調器は誤りパケットを出さずに捨てる
- * ため 0 のままになる。 */
+ * ため 0 のままになる。sync_loss の内訳は下の 5 計数の合計と一致
+ * する。cfo_switches は取り直しの回数で、sync_loss には含まない。 */
 struct isdbt_oneseg_stats {
 	u32 symbols; /* FFT して処理した OFDM シンボル数 */
 	u32 tmcc_frames; /* 同期語が一致して読めた TMCC フレーム数 */
 	u32 ts_packets; /* 出した TS パケット数 */
 	u32 sync_loss;
+	u32 sync_rs_fail; /* RS で訂正できず捨てたブロック */
+	u32 sync_ts_miss; /* 期待位置に 0x47 がなく、同期を取り直したもの */
+	u32 sync_rs_bad; /* RS の誤訂正で同期バイトが壊れたもの */
+	u32 sync_queue_drop; /* TS キューがあふれ、最古のパケットを捨てたもの */
+	u32 sync_frame_drop; /* Viterbi の内部誤りでフレームごと捨てたもの (パケット数で数える) */
+	u32 cfo_switches; /* TMCC が読めず取り直した回数 */
 	u32 tei;
 	u32 cc_errors;
 	/* タイミング追従の診断 (計数ではなく、最後の状態)。 */
