@@ -58,6 +58,9 @@ public:
 	bool IsLocked();
 	/* チャンネル切り替え用の取り直し (frame_off は残す)。 */
 	void ResetForRetune();
+	/* 統計の数えだけを 0 へ戻す。同期の取り直しとは別で、ホストが
+	 * 選局のたびに呼ぶ。 */
+	void ResetStats();
 	/* 復調器の計数と、リサンプラの入出力ペア数を返す。 */
 	int GetDemodStats(struct isdbt_oneseg_stats *stats);
 	void GetResampleCounts(std::uint64_t *in_total, std::uint64_t *out_total) const noexcept;

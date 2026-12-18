@@ -181,6 +181,17 @@ void RtlsdrPipeline::ResetForRetune()
 	stage_pos_ = 0;
 }
 
+void RtlsdrPipeline::ResetStats()
+{
+	if (!ready_)
+		return;
+	isdbt_oneseg_reset_stats(demod_);
+	/* パイプライン側の数えも選局ごとに取り直す。残すと、復調器の
+	 * 数えだけが 0 から始まって食い違う。 */
+	fed_pairs_ = 0;
+	ts_packets_ = 0;
+}
+
 int RtlsdrPipeline::GetDemodStats(struct isdbt_oneseg_stats *stats)
 {
 	if (!ready_)

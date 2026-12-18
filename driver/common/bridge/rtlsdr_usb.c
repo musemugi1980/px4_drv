@@ -1190,6 +1190,17 @@ int rtlsdr_usb_reset_buffer(struct rtlsdr_usb *usb)
 				    RTLSDR_USB_EPA_CTL, 0x0000, 2);
 }
 
+void rtlsdr_usb_reset_stats(struct rtlsdr_usb *usb)
+{
+	if (!usb)
+		return;
+	usb->iq_bytes = 0;
+	usb->iq_reads = 0;
+	usb->iq_errors = 0;
+	usb->iq_timeouts = 0;
+	usb->iq_short_reads = 0;
+}
+
 int rtlsdr_usb_read_iq(struct rtlsdr_usb *usb, rtlsdr_u8 *data, size_t size,
 		       size_t *actual, rtlsdr_u32 timeout_ms)
 {

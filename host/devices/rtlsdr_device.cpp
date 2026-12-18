@@ -607,6 +607,15 @@ int RtlsdrDevice::Receiver::SetFrequency()
 		if (!parent_.iq_ring_.Purge())
 			return -EIO;
 		parent_.pipeline_->ResetForRetune();
+		/* 統計は選局ごとに取り直す。前のチャンネルの数えが残ると、
+		 * 終了時の統計行が選局をまたいだ累積になる。受信スレッドは
+		 * StopUsbStream で回収済みのため、ここで戻して競合しない。 */
+		parent_.pipeline_->ResetStats();
+		rtlsdr_usb_reset_stats(&parent_.usb_);
+		parent_.iq_dropped_chunks_ = 0;
+		parent_.iq_dropped_bytes_ = 0;
+		parent_.ts_written_packets_ = 0;
+		parent_.ts_dropped_packets_ = 0;
 	}
 	/* ブリッジの期限を、選局操作の残り時間に合わせる。 */
 	rtlsdr_u64 deadline_ms = ~(rtlsdr_u64)0;

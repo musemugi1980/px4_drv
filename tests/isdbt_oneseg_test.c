@@ -1711,6 +1711,60 @@ static void test_frame_sync_keep_frame(void)
 	isdbt_oneseg_destroy(d);
 }
 
+/* 統計のリセットは数えだけを戻し、同期の状態には触れない。ロックした
+ * まま続きを入れても TS が出続け、数えは 0 から始まる。 */
+static void test_stats_reset(void)
+{
+	struct isdbt_oneseg_config cfg = { .sample_rate = ISDBT_ONESEG_OFDM_RATE_HZ,
+					    .frame_off = ISDBT_ONESEG_FRAME_OFF_AUTO };
+	struct isdbt_oneseg *d = NULL;
+	enum isdbt_oneseg_lock lock = ISDBT_ONESEG_UNLOCKED;
+	struct isdbt_oneseg_stats stats;
+	static u8 out[512 * 188];
+	u32 total = 0, chunk;
+	int n;
+
+	CHECK(isdbt_oneseg_create(&d, &cfg) == 0);
+	test_tx_data_init(&txd, 4);
+	for (chunk = 0; chunk < 8; chunk++) {
+		feed_data_symbols(d, &txd, 204);
+		n = isdbt_oneseg_drain_ts(d, out + total * 188, 512 - total);
+		CHECK(n >= 0);
+		total += (u32)n;
+	}
+	CHECK(total == 245);
+	CHECK(isdbt_oneseg_stats(d, &stats) == 0);
+	CHECK(stats.ts_packets == total);
+	CHECK(stats.symbols > 0);
+
+	isdbt_oneseg_reset_stats(d);
+	isdbt_oneseg_reset_stats(NULL);
+	CHECK(isdbt_oneseg_stats(d, &stats) == 0);
+	CHECK(stats.symbols == 0);
+	CHECK(stats.tmcc_frames == 0);
+	CHECK(stats.ts_packets == 0);
+	CHECK(stats.sync_loss == 0);
+	CHECK(stats.tei == 0);
+	CHECK(stats.cc_errors == 0);
+	CHECK(stats.cfo_hz == 0.0f);
+	CHECK(stats.sym_period == (float)ISDBT_ONESEG_SYMBOL_LEN);
+
+	total = 0;
+	for (chunk = 0; chunk < 8; chunk++) {
+		feed_data_symbols(d, &txd, 204);
+		n = isdbt_oneseg_drain_ts(d, out + total * 188, 512 - total);
+		CHECK(n >= 0);
+		total += (u32)n;
+	}
+	CHECK(isdbt_oneseg_lock_state(d, &lock) == 0);
+	printf("stats reset: lock=%d ts_packets after reset=%u\n", (int)lock, total);
+	CHECK(lock == ISDBT_ONESEG_LOCKED);
+	CHECK(total > 0);
+	CHECK(isdbt_oneseg_stats(d, &stats) == 0);
+	CHECK(stats.ts_packets == total);
+	isdbt_oneseg_destroy(d);
+}
+
 /* 無信号 (0x80 = 直流の中点) を n_symbols 個のシンボル分入れる。
  * 送信側は進めないため、再開したときに送信の続きが入る。 */
 static void feed_silence_symbols(struct isdbt_oneseg *d, u32 n_symbols)
@@ -1917,6 +1971,7 @@ int main(void)
 	test_frame_sync_auto();
 	test_frame_sync_reacquire();
 	test_frame_sync_keep_frame();
+	test_stats_reset();
 	test_tmcc_flywheel();
 	test_datapath_midstream();
 

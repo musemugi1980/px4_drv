@@ -156,6 +156,15 @@ void TestSelfContained()
 	/* 切り替え用の取り直しは、入力が無くても安全に呼べる。 */
 	pipeline.ResetForRetune();
 	CHECK(!pipeline.IsLocked());
+	/* 統計のリセットはパイプライン側の数えも 0 へ戻す。 */
+	CHECK(pipeline.FeedIq(two, sizeof(two)) == 0);
+	CHECK(pipeline.FedPairs() == 1);
+	pipeline.ResetStats();
+	CHECK(pipeline.FedPairs() == 0);
+	CHECK(pipeline.TsPackets() == 0);
+	CHECK(pipeline.GetDemodStats(&stats) == 0);
+	CHECK(stats.symbols == 0);
+	CHECK(stats.ts_packets == 0);
 	pipeline.Term();
 	CHECK(!pipeline.IsReady());
 	/* 終了後の再初期化もできる。 */

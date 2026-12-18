@@ -132,6 +132,9 @@ int rtlsdr_usb_set_gain(struct rtlsdr_usb *usb, int gain_tenth_db);
 int rtlsdr_usb_tune(struct rtlsdr_usb *usb, rtlsdr_u32 freq_hz,
 		    int gain_tenth_db);
 int rtlsdr_usb_reset_buffer(struct rtlsdr_usb *usb);
+/* IQ 読み出しの統計 (読み出し回数、バイト数、エラー数) を 0 へ戻す。
+ * 選局ごとに統計を取り直すために使う。 */
+void rtlsdr_usb_reset_stats(struct rtlsdr_usb *usb);
 int rtlsdr_usb_read_iq(struct rtlsdr_usb *usb, rtlsdr_u8 *data, size_t size,
 		       size_t *actual, rtlsdr_u32 timeout_ms);
 int rtlsdr_usb_get_tuner_gains(enum rtlsdr_tuner tuner, const int **gains);

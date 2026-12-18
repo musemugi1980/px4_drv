@@ -886,6 +886,16 @@ static int test_read_iq(void)
 	      -EINVAL);
 	CHECK(rtlsdr_usb_read_iq(NULL, buf, sizeof(buf), &actual, 100) ==
 	      -EINVAL);
+
+	/* 統計のリセットは数えだけを 0 へ戻し、読み出しは続く。 */
+	rtlsdr_usb_reset_stats(&usb);
+	CHECK(usb.iq_bytes == 0 && usb.iq_reads == 0 && usb.iq_errors == 0 &&
+	      usb.iq_timeouts == 0 && usb.iq_short_reads == 0);
+	rtlsdr_usb_reset_stats(NULL);
+	mock.bulk_result = 0;
+	mock.bulk_size = 512;
+	CHECK(rtlsdr_usb_read_iq(&usb, buf, 512, &actual, 100) == 0);
+	CHECK(actual == 512 && usb.iq_bytes == 512 && usb.iq_reads == 1);
 	return 0;
 }
 

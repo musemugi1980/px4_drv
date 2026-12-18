@@ -284,6 +284,10 @@ int isdbt_oneseg_tmcc(struct isdbt_oneseg *d, struct isdbt_oneseg_tmcc *tmcc);
  * パケットが無ければ 0 を返す。 */
 int isdbt_oneseg_drain_ts(struct isdbt_oneseg *d, u8 *out, u32 max_packets);
 int isdbt_oneseg_stats(struct isdbt_oneseg *d, struct isdbt_oneseg_stats *stats);
+/* 統計の数えを 0 に戻す。同期の状態には触れない。選局ごとに統計を
+ * 取り直すために、ホストが切り替えのタイミングで呼ぶ。取得の基準
+ * (cfo_acq_tmcc_frames) も TMCC 読取数と一緒に 0 へ戻す。 */
+void isdbt_oneseg_reset_stats(struct isdbt_oneseg *d);
 
 /*
  * チャンネル切り替え用の同期の取り直し。内部の取り直しと同じ状態

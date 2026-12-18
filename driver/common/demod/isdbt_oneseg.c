@@ -2489,3 +2489,14 @@ int isdbt_oneseg_stats(struct isdbt_oneseg *d, struct isdbt_oneseg_stats *stats)
 	*stats = d->stats;
 	return 0;
 }
+
+void isdbt_oneseg_reset_stats(struct isdbt_oneseg *d)
+{
+	if (!d)
+		return;
+	memset(&d->stats, 0, sizeof(d->stats));
+	d->stats.sym_period = (float)ISDBT_ONESEG_SYMBOL_LEN;
+	/* 取得の基準は TMCC 読取数と対で動く。読取数だけを 0 へ戻すと
+	 * 基準が先の値のまま残り、次の取得判定がその分だけ遅れる。 */
+	d->cfo_acq_tmcc_frames = 0;
+}
