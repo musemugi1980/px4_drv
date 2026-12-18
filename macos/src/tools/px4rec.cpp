@@ -120,10 +120,13 @@ static bool get_executable_dir(char *buf, std::size_t size)
 	if (!dir)
 		return false;
 
-	if (strlcpy(buf, dir, size) >= size) {
+	/* strlcpy は glibc 2.38 未満に無いため、長さを確認してからコピーする。 */
+	const size_t dir_len = strlen(dir);
+	if (dir_len >= size) {
 		errno = ENAMETOOLONG;
 		return false;
 	}
+	memcpy(buf, dir, dir_len + 1);
 
 	return true;
 }
