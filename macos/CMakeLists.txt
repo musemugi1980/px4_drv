@@ -277,9 +277,22 @@ target_link_libraries(px4rec PRIVATE
 )
 
 # ---------------------------------------------------------------------------
+# px4epg – EIT program guide viewer (downstream tool, no daemon needed)
+# ---------------------------------------------------------------------------
+add_executable(px4epg
+    "${MACOS_SRC}/tools/px4epg.cpp"
+    "${HOST_SRC}/ts/eit.cpp"
+    "${HOST_SRC}/ts/arib_b24.cpp"
+)
+
+target_include_directories(px4epg PRIVATE
+    "${HOST_SRC}/ts"
+)
+
+# ---------------------------------------------------------------------------
 # Install: copy the binary and the INI next to each other
 # ---------------------------------------------------------------------------
-install(TARGETS DriverHost_PX4 px4rec DESTINATION bin)
+install(TARGETS DriverHost_PX4 px4rec px4epg DESTINATION bin)
 install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/DriverHost_PX4.ini" DESTINATION bin)
 install(FILES
     "${REPO_ROOT}/winusb/pkg/DriverHost_PX4/isdbt_rio.inp"
@@ -351,6 +364,16 @@ if(BUILD_TESTING)
         "${HOST_SRC}/devices")
     target_link_libraries(rtlsdr_pipeline_test PRIVATE m)
     add_test(NAME rtlsdr_pipeline_test COMMAND rtlsdr_pipeline_test)
+
+    # EIT / SDT / TOT の読み取りと ARIB STD-B24 復号 (ホスト専用)。
+    # TS ファイルを引数に渡すと、記録した TS での確認まで行う。
+    add_executable(eit_test
+        "${REPO_ROOT}/tests/eit_test.cpp"
+        "${HOST_SRC}/ts/eit.cpp"
+        "${HOST_SRC}/ts/arib_b24.cpp")
+    target_include_directories(eit_test PRIVATE
+        "${HOST_SRC}/ts")
+    add_test(NAME eit_test COMMAND eit_test)
 
     # USB deviceの取得だけをテスト側で置き換え、実際の受信callbackを使う。
     set(STREAM_TEST_MACOS_CXX_SRCS ${MACOS_CXX_SRCS})
